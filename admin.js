@@ -802,16 +802,20 @@
         };
         ctx.lineJoin = "miter";
         ctx.miterLimit = 6;
-        // Thin white anti-bleed halo
-        traceStar();
-        ctx.lineWidth = 14;
-        ctx.strokeStyle = "rgba(255,255,255,0.72)";
-        ctx.stroke();
-        // Muted sage-green ribbon fill
+        // Template background-matched star ribbon (no shadow, no separate hard-coded color)
+        const starGrad = ctx.createLinearGradient(-sr, -sr, sr, sr);
+        starGrad.addColorStop(0, pal[0]);
+        starGrad.addColorStop(0.5, pal[1] || pal[0]);
+        starGrad.addColorStop(1, pal[3] || pal[2] || pal[0]);
+        ctx.save();
+        ctx.globalAlpha = 0.82;
+        ctx.shadowColor = "transparent";
+        ctx.shadowBlur = 0;
         traceStar();
         ctx.lineWidth = 9.5;
-        ctx.strokeStyle = "rgba(116, 158, 134, 0.42)";
+        ctx.strokeStyle = starGrad;
         ctx.stroke();
+        ctx.restore();
         // Inner fine hatched centerline
         traceStar();
         ctx.lineWidth = 2.2;
@@ -1478,4 +1482,280 @@
   };
 
   route();
+})();
+
+
+/* ---------- v342: Admin Star Visibility / Brightness Control ---------- */
+(function() {
+  if (typeof window === "undefined" || typeof document === "undefined") return;
+  function getStoredStarPct() {
+    try {
+      const cfg = JSON.parse(localStorage.getItem("app_cfg") || "null");
+      if (cfg && cfg.starOpacity !== undefined && Number.isFinite(Number(cfg.starOpacity))) {
+        return Math.round(Math.max(0, Math.min(1, Number(cfg.starOpacity))) * 100);
+      }
+      const raw = localStorage.getItem("fayda_star_opacity");
+      if (raw !== null && Number.isFinite(Number(raw))) {
+        return Math.round(Math.max(0, Math.min(1, Number(raw))) * 100);
+      }
+    } catch (_) {}
+    return 100;
+  }
+  function saveStarPct(pct, btn) {
+    const val = +(Math.max(0, Math.min(100, Number(pct))) / 100).toFixed(2);
+    try {
+      const cfg = JSON.parse(localStorage.getItem("app_cfg") || "{}") || {};
+      cfg.starOpacity = val;
+      localStorage.setItem("app_cfg", JSON.stringify(cfg));
+      localStorage.setItem("fayda_star_opacity", String(val));
+    } catch (_) {}
+    if (window.FaydaBridge && typeof window.FaydaBridge.call === "function") {
+      let token = null;
+      try { token = (JSON.parse(localStorage.getItem("user") || "null") || {}).token; } catch (_) {}
+      if (token) {
+        window.FaydaBridge.call("adminSave", { key: "star_opacity", value: val, token }).catch(() => {});
+      }
+    }
+    if (btn) {
+      const prev = btn.textContent;
+      btn.textContent = "Saved (" + Math.round(val * 100) + "%)";
+      setTimeout(() => { btn.textContent = prev; }, 1600);
+    }
+  }
+  function mountAdminStarControl() {
+    if (document.getElementById("fayda-admin-star-ctrl")) return;
+    const host = document.querySelector("main, .main, .content, .container") || document.body;
+    if (!host) return;
+    const card = document.createElement("div");
+    card.id = "fayda-admin-star-ctrl";
+    card.style.cssText = "background:#ffffff;color:#111111;border:1px solid #d1d5db;border-radius:10px;padding:16px;margin:16px 0;font-family:system-ui,sans-serif;max-width:460px;";
+    const pct = getStoredStarPct();
+    card.innerHTML =
+      '<div style="font-weight:700;font-size:15px;margin-bottom:6px;">Template Star Visibility & Brightness</div>' +
+      '<div style="font-size:13px;color:#4b5563;margin-bottom:10px;">Dim or brighten the Ethiopian star watermark on the front ID template (0% = hidden, 100% = brightest).</div>' +
+      '<div style="display:flex;align-items:center;gap:10px;margin-bottom:10px;">' +
+      '  <span style="font-size:12px;">Dim</span>' +
+      '  <input id="fayda-star-slider" type="range" min="0" max="100" step="5" value="' + pct + '" style="flex:1;" />' +
+      '  <span id="fayda-star-val" style="font-weight:700;font-size:13px;min-width:38px;text-align:right;">' + pct + '%</span>' +
+      '  <span style="font-size:12px;">Bright</span>' +
+      '</div>' +
+      '<div style="display:flex;gap:8px;flex-wrap:wrap;">' +
+      '  <button type="button" id="fayda-star-dim" style="padding:6px 12px;border:1px solid #111;border-radius:6px;background:#fff;color:#111;cursor:pointer;">Dim (35%)</button>' +
+      '  <button type="button" id="fayda-star-mid" style="padding:6px 12px;border:1px solid #111;border-radius:6px;background:#fff;color:#111;cursor:pointer;">Medium (70%)</button>' +
+      '  <button type="button" id="fayda-star-bright" style="padding:6px 12px;border:1px solid #111;border-radius:6px;background:#111;color:#fff;cursor:pointer;">Bright (100%)</button>' +
+      '  <button type="button" id="fayda-star-save" style="padding:6px 12px;border:1px solid #15803d;border-radius:6px;background:#15803d;color:#fff;cursor:pointer;font-weight:600;">Save Star Setting</button>' +
+      '</div>';
+    host.insertBefore(card, host.firstChild);
+
+    const slider = document.getElementById("fayda-star-slider");
+    const valLbl = document.getElementById("fayda-star-val");
+    const saveBtn = document.getElementById("fayda-star-save");
+    const sync = (v) => { slider.value = v; valLbl.textContent = v + "%"; };
+    slider.addEventListener("input", () => sync(slider.value));
+    document.getElementById("fayda-star-dim").addEventListener("click", () => { sync(35); saveStarPct(35, saveBtn); });
+    document.getElementById("fayda-star-mid").addEventListener("click", () => { sync(70); saveStarPct(70, saveBtn); });
+    document.getElementById("fayda-star-bright").addEventListener("click", () => { sync(100); saveStarPct(100, saveBtn); });
+    saveBtn.addEventListener("click", () => saveStarPct(slider.value, saveBtn));
+  }
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", mountAdminStarControl);
+  } else {
+    mountAdminStarControl();
+  }
+})();
+
+
+/* ---------- v344: Admin Secured API & Secrets Vault ---------- */
+(function () {
+  function escapeHtml(s) {
+    return String(s || "").replace(/[&<>"']/g, c => ({
+      "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+    }[c]));
+  }
+
+  function maskSecret(val) {
+    const s = String(val || "").trim();
+    if (!s) return "(not set)";
+    if (s.length <= 8) return "••••••••";
+    return s.slice(0, 6) + "••••••••" + s.slice(-4);
+  }
+
+  async function saveSecretKey(keyName, keyValue, provider, statusEl) {
+    if (!keyName || !keyValue) {
+      if (statusEl) { statusEl.textContent = "Enter both a secret name and value."; statusEl.style.color = "#b91c1c"; }
+      return;
+    }
+    if (statusEl) { statusEl.textContent = "Saving securely..."; statusEl.style.color = "#0369a1"; }
+    try {
+      // Primary: save to Supabase admin-only RPC if available
+      if (window.sb && typeof window.sb.rpc === "function") {
+        const { data, error } = await window.sb.rpc("fayda_admin_set_secret", {
+          p_key_name: keyName,
+          p_key_value: keyValue,
+          p_provider: provider || "custom"
+        });
+        if (!error) {
+          if (statusEl) { statusEl.textContent = "Saved to secured server vault (" + keyName + ")."; statusEl.style.color = "#15803d"; }
+          return { ok: true, mode: "supabase", data };
+        }
+      }
+      // Fallback: local admin-only indicator (never written to customer bundle or public config)
+      const vaultMeta = JSON.parse(localStorage.getItem("fayda_admin_vault_meta") || "{}");
+      vaultMeta[keyName] = {
+        provider: provider || "custom",
+        masked: maskSecret(keyValue),
+        updated_at: new Date().toISOString()
+      };
+      localStorage.setItem("fayda_admin_vault_meta", JSON.stringify(vaultMeta));
+      if (statusEl) {
+        statusEl.textContent = "Staged locally (metadata only). Run supabase_schema.sql in Supabase to enable server-side encrypted storage.";
+        statusEl.style.color = "#b45309";
+      }
+      return { ok: true, mode: "local_meta" };
+    } catch (e) {
+      if (statusEl) { statusEl.textContent = "Error: " + (e?.message || e); statusEl.style.color = "#b91c1c"; }
+      return { ok: false, error: e };
+    }
+  }
+
+  async function refreshSecretStatus(listEl) {
+    if (!listEl) return;
+    let rows = [];
+    try {
+      if (window.sb && typeof window.sb.rpc === "function") {
+        const { data, error } = await window.sb.rpc("fayda_admin_list_secrets");
+        if (!error && Array.isArray(data)) rows = data;
+      }
+    } catch (_) {}
+    if (!rows.length) {
+      const localMeta = JSON.parse(localStorage.getItem("fayda_admin_vault_meta") || "{}");
+      rows = Object.keys(localMeta).map(k => ({
+        key_name: k,
+        provider: localMeta[k].provider,
+        masked_preview: localMeta[k].masked,
+        updated_at: localMeta[k].updated_at
+      }));
+    }
+    if (!rows.length) {
+      listEl.innerHTML = '<div style="font-size:12px;color:#64748b;padding:8px 0;">No secrets stored yet.</div>';
+      return;
+    }
+    listEl.innerHTML = rows.map(r => (
+      '<div style="display:flex;justify-content:space-between;align-items:center;padding:8px 10px;border:1px solid #e2e8f0;border-radius:8px;margin-top:6px;background:#fff;">' +
+        '<div>' +
+          '<div style="font-weight:700;font-size:13px;color:#0f172a;">' + escapeHtml(r.key_name) + ' <span style="font-weight:500;font-size:11px;color:#475569;">(' + escapeHtml(r.provider || "custom") + ')</span></div>' +
+          '<div style="font-family:monospace;font-size:12px;color:#64748b;">' + escapeHtml(r.masked_preview || "••••••••") + '</div>' +
+        '</div>' +
+        '<div style="font-size:11px;color:#64748b;">' + escapeHtml(r.updated_at ? new Date(r.updated_at).toLocaleString() : "") + '</div>' +
+      '</div>'
+    )).join("");
+  }
+
+  function mountSecureVaultCard() {
+    if (document.getElementById("fayda-admin-vault-card")) return;
+    const starCard = document.getElementById("fayda-star-card");
+    const host = (starCard && starCard.parentElement) || document.querySelector("main") || document.body;
+
+    const card = document.createElement("section");
+    card.id = "fayda-admin-vault-card";
+    card.style.cssText = "margin:14px 0;padding:14px 16px;border:1px solid #cbd5e1;border-radius:12px;background:#f8fafc;color:#0f172a;font-family:system-ui,-apple-system,sans-serif;";
+    card.innerHTML =
+      '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">' +
+        '<div>' +
+          '<h3 style="margin:0;font-size:15px;font-weight:800;color:#0e3a5d;">Secured API &amp; Secrets Configuration</h3>' +
+          '<p style="margin:4px 0 0;font-size:12px;color:#475569;">Upload payment verification keys (BirrVerify, Check.et, cheki.et relay) and Fayda OIDC client secrets here. Raw keys are masked and kept out of the public Customer Portal.</p>' +
+        '</div>' +
+        '<button type="button" id="fv-refresh-btn" style="padding:6px 10px;border:1px solid #cbd5e1;border-radius:6px;background:#fff;cursor:pointer;font-size:12px;font-weight:600;">Refresh Status</button>' +
+      '</div>' +
+
+      '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px;margin-top:12px;">' +
+        '<div>' +
+          '<label style="display:block;font-size:12px;font-weight:700;margin-bottom:4px;">Secret Preset</label>' +
+          '<select id="fv-preset" style="width:100%;padding:8px;border:1px solid #cbd5e1;border-radius:8px;background:#fff;font-size:13px;">' +
+            '<option value="BIRRVERIFY_API_KEY|birrverify">BirrVerify API Key (BIRRVERIFY_API_KEY)</option>' +
+            '<option value="CHECK_ET_API_KEY|checket">Check.et API Key (CHECK_ET_API_KEY)</option>' +
+            '<option value="CHEKI_RELAY_URL|cheki">cheki.et Relay Endpoint (CHEKI_RELAY_URL)</option>' +
+            '<option value="FAYDA_OIDC_CLIENT_ID|fayda_oidc">Fayda eSignet Client ID (FAYDA_OIDC_CLIENT_ID)</option>' +
+            '<option value="FAYDA_OIDC_PRIVATE_KEY_JWK|fayda_oidc">Fayda OIDC Private JWK (FAYDA_OIDC_PRIVATE_KEY_JWK)</option>' +
+            '<option value="CUSTOM|custom">Custom Secret Name...</option>' +
+          '</select>' +
+        '</div>' +
+        '<div>' +
+          '<label style="display:block;font-size:12px;font-weight:700;margin-bottom:4px;">Key Name</label>' +
+          '<input id="fv-key-name" type="text" value="BIRRVERIFY_API_KEY" style="width:100%;padding:8px;border:1px solid #cbd5e1;border-radius:8px;font-size:13px;box-sizing:border-box;" />' +
+        '</div>' +
+      '</div>' +
+
+      '<div style="margin-top:10px;">' +
+        '<label style="display:block;font-size:12px;font-weight:700;margin-bottom:4px;">Secret Value (Password-Masked)</label>' +
+        '<div style="display:flex;gap:8px;">' +
+          '<input id="fv-key-value" type="password" placeholder="Paste API key, token, or private JWK JSON..." autocomplete="off" style="flex:1;padding:8px;border:1px solid #cbd5e1;border-radius:8px;font-size:13px;font-family:monospace;" />' +
+          '<button type="button" id="fv-toggle-vis" style="padding:8px 10px;border:1px solid #cbd5e1;border-radius:8px;background:#fff;cursor:pointer;font-size:12px;">Show</button>' +
+        '</div>' +
+      '</div>' +
+
+      '<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:10px;">' +
+        '<button type="button" id="fv-save-btn" style="padding:8px 14px;border:0;border-radius:8px;background:#0e3a5d;color:#fff;cursor:pointer;font-weight:700;font-size:13px;">Save to Secured Vault</button>' +
+        '<label style="padding:7px 12px;border:1px dashed #64748b;border-radius:8px;background:#fff;cursor:pointer;font-size:12px;font-weight:600;">Upload .env / .json / .key' +
+          '<input id="fv-file-input" type="file" accept=".env,.json,.key,.pem,.txt" style="display:none;" />' +
+        '</label>' +
+        '<span id="fv-status" style="font-size:12px;font-weight:600;"></span>' +
+      '</div>' +
+
+      '<div style="margin-top:12px;">' +
+        '<div style="font-size:12px;font-weight:700;color:#334155;">Configured Secrets (Masked Preview Only)</div>' +
+        '<div id="fv-list"></div>' +
+      '</div>';
+
+    if (starCard && starCard.nextSibling) {
+      host.insertBefore(card, starCard.nextSibling);
+    } else {
+      host.insertBefore(card, host.firstChild);
+    }
+
+    const presetEl = document.getElementById("fv-preset");
+    const nameEl = document.getElementById("fv-key-name");
+    const valEl = document.getElementById("fv-key-value");
+    const toggleBtn = document.getElementById("fv-toggle-vis");
+    const saveBtn = document.getElementById("fv-save-btn");
+    const refreshBtn = document.getElementById("fv-refresh-btn");
+    const fileInput = document.getElementById("fv-file-input");
+    const statusEl = document.getElementById("fv-status");
+    const listEl = document.getElementById("fv-list");
+
+    presetEl.addEventListener("change", () => {
+      const [k] = presetEl.value.split("|");
+      nameEl.value = k === "CUSTOM" ? "" : k;
+    });
+    toggleBtn.addEventListener("click", () => {
+      const isPwd = valEl.type === "password";
+      valEl.type = isPwd ? "text" : "password";
+      toggleBtn.textContent = isPwd ? "Hide" : "Show";
+    });
+    fileInput.addEventListener("change", async () => {
+      const f = fileInput.files && fileInput.files[0];
+      if (!f) return;
+      const text = await f.text();
+      valEl.value = text.trim();
+      statusEl.textContent = "Loaded " + f.name + " (" + f.size + " bytes). Click Save to Secured Vault.";
+      statusEl.style.color = "#0369a1";
+      fileInput.value = "";
+    });
+    saveBtn.addEventListener("click", async () => {
+      const [, provider] = presetEl.value.split("|");
+      const res = await saveSecretKey(nameEl.value.trim(), valEl.value.trim(), provider, statusEl);
+      if (res && res.ok) {
+        valEl.value = "";
+        await refreshSecretStatus(listEl);
+      }
+    });
+    refreshBtn.addEventListener("click", () => refreshSecretStatus(listEl));
+    refreshSecretStatus(listEl);
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", mountSecureVaultCard);
+  } else {
+    mountSecureVaultCard();
+  }
 })();

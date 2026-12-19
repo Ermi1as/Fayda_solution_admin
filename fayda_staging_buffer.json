@@ -1,7 +1,7 @@
 {
-  "version": "194",
+  "version": "366",
   "status": "staged_for_template_mapping",
-  "createdAt": "2026-12-16T18:59:00+03:00",
+  "createdAt": "2026-12-17T02:35:00+03:00",
   "targetGrid": {
     "referenceWidth": 1000,
     "referenceHeight": 624,
@@ -10,28 +10,28 @@
     "gutter": 168
   },
   "stagedFields": {
-    "full_name_am": "",
-    "full_name_en": "",
-    "date_of_birth_eth": "",
-    "date_of_birth": "",
-    "sex_am": "",
-    "sex": "",
-    "expiry_date_eth": "",
-    "expiry_date": "",
-    "date_of_issue_eth": "",
-    "date_of_issue": "",
-    "fan_number": "",
-    "phone_number": "",
+    "full_name_am": "ጠይባ ሁሴን ገሊቤ",
+    "full_name_en": "Tayiba Husen Galibe",
+    "date_of_birth_eth": "11/06/1993",
+    "date_of_birth": "2001/Feb/18",
+    "sex_am": "ሴት",
+    "sex": "Female",
+    "expiry_date_eth": "2027/03/20",
+    "expiry_date": "2034/Nov/29",
+    "date_of_issue_eth": "2019/03/22",
+    "date_of_issue": "2026/Dec/01",
+    "fan_number": "3196824835609853",
+    "phone_number": "0987301413",
     "nationality_am": "ኢትዮጵያዊ",
     "nationality": "Ethiopian",
-    "region_am": "",
-    "region": "",
-    "zone_am": "",
-    "zone": "",
-    "woreda_am": "",
-    "woreda": "",
-    "id_number": "",
-    "serial_number": "",
+    "region_am": "ኦሮሚያ",
+    "region": "Oromia",
+    "zone_am": "አርሲ",
+    "zone": "Arsi",
+    "woreda_am": "ሱዴ",
+    "woreda": "Sude",
+    "id_number": "8271-9768-0934",
+    "serial_number": "32683971",
     "qr_data": ""
   },
   "templateCoordinateMap": {
@@ -39,7 +39,7 @@
       "full_name_am": {
         "x": 398,
         "y": 184,
-        "size": 27.5,
+        "size": 23.5,
         "weight": "800",
         "align": "left",
         "maxW": 520
@@ -47,7 +47,7 @@
       "full_name_en": {
         "x": 398,
         "y": 217,
-        "size": 28.5,
+        "size": 24.5,
         "weight": "800",
         "align": "left",
         "maxW": 520
@@ -99,16 +99,16 @@
         "rotateDeg": -90
       },
       "portrait_main": {
-        "x": 68,
-        "y": 168,
-        "w": 312,
-        "h": 396
+        "x": 62,
+        "y": 156,
+        "w": 324,
+        "h": 414
       },
       "portrait_mini": {
-        "x": 824,
-        "y": 460,
-        "w": 94,
-        "h": 114
+        "x": 818,
+        "y": 452,
+        "w": 106,
+        "h": 128
       },
       "fayda_wordmark": {
         "x": 758,
@@ -141,7 +141,7 @@
         "size": 25.5,
         "weight": "800",
         "align": "left",
-        "maxW": 380,
+        "maxW": 580,
         "stepAm": 30,
         "stepEn": 38
       },
@@ -173,5 +173,74 @@
         "size": 22
       }
     }
-  }
+  },
+  "inputSources": {
+    "front": "1000075551_3.png",
+    "back": "1000075553_3.png",
+    "profile": "1000075555_3.png"
+  },
+  "referenceOutput": "1000075700_2.jpg",
+  "colorPalette": {
+    "background_guilloche": {
+      "mint_green": "#B8EFE0",
+      "pale_aqua_lime": "#E0F5C8",
+      "gradient_range": "#B8EFE0 to #E0F5C8"
+    },
+    "emblem_and_watermark": {
+      "star_outline_light_green": "template-background-palette",
+      "fayda_amharic_gold_tan": "#B45E2A"
+    },
+    "field_labels_terracotta_ochre": "#B45E2A",
+    "field_labels_description": "Bold copper-brown / burnt sienna (#B45E2A) for ALL field labels AND the ፋይዳ watermark wordmark",
+    "primary_text_and_barcode_charcoal": "#1A1E22",
+    "logo_accent_navy_blue": "#0E3A5D",
+    "field_labels_applied_to_canvas_var": "lc & OLIVE"
+  },
+  "starVisibility": {
+    "defaultOpacity": 1.0,
+    "minOpacity": 0.0,
+    "maxOpacity": 1.0,
+    "adminControlKey": "star_opacity",
+    "starOutlineColor": "template-background-palette",
+    "sharpnessEnhanced": true,
+    "helper": "window.faydaDrawSharpStarWatermark",
+    "highContrastClarity": true,
+    "matchTemplateBackground": true,
+    "shadowRemoved": true,
+    "blendAlpha": 0.82
+  },
+  "telebirrVerification": {
+    "beneficiaryName": "Ermias",
+    "accounts": [
+      "0920889688",
+      "0902682361"
+    ],
+    "maskedPatterns": [
+      "2519****9688",
+      "2519****2361"
+    ],
+    "acceptsFullSmsAndReceiptCode": true,
+    "receiptBaseUrl": "https://transactioninfo.ethiotelecom.et/receipt/"
+  },
+  "adminVault": {
+    "table": "public.fayda_admin_secrets",
+    "setRpc": "fayda_admin_set_secret",
+    "listRpc": "fayda_admin_list_secrets",
+    "supportedPresets": [
+      "BIRRVERIFY_API_KEY",
+      "CHECK_ET_API_KEY",
+      "CHEKI_RELAY_URL",
+      "FAYDA_OIDC_CLIENT_ID",
+      "FAYDA_OIDC_PRIVATE_KEY_JWK"
+    ]
+  },
+  "faydaGlassEffect": {
+    "enabled": true,
+    "removed": false,
+    "mode": "exact-extracted-image-with-arc-fallback",
+    "sourceImage": "image_bcb5cf.jpg",
+    "helper": "window.faydaDrawExactMark",
+    "faOuterArcPreserved": true
+  },
+  "historySelectOnlyMode": true
 }
