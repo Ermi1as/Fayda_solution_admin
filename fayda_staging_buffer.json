@@ -1,5 +1,5 @@
 {
-  "version": "366",
+  "version": "367",
   "status": "staged_for_template_mapping",
   "createdAt": "2026-12-17T02:35:00+03:00",
   "targetGrid": {
@@ -242,5 +242,6 @@
     "helper": "window.faydaDrawExactMark",
     "faOuterArcPreserved": true
   },
-  "historySelectOnlyMode": true
+  "historySelectOnlyMode": true,
+  "adminBottomNavFixed": true
 }
