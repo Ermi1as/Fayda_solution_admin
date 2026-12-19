@@ -1,5 +1,5 @@
 {
-  "version": "367",
+  "version": "368",
   "status": "staged_for_template_mapping",
   "createdAt": "2026-12-17T02:35:00+03:00",
   "targetGrid": {
@@ -207,7 +207,8 @@
     "highContrastClarity": true,
     "matchTemplateBackground": true,
     "shadowRemoved": true,
-    "blendAlpha": 0.82
+    "blendAlpha": 1.0,
+    "starBoostFactor": 2.0
   },
   "telebirrVerification": {
     "beneficiaryName": "Ermias",

@@ -808,11 +808,11 @@
         starGrad.addColorStop(0.5, pal[1] || pal[0]);
         starGrad.addColorStop(1, pal[3] || pal[2] || pal[0]);
         ctx.save();
-        ctx.globalAlpha = 0.82;
+        ctx.globalAlpha = 1.0;
         ctx.shadowColor = "transparent";
         ctx.shadowBlur = 0;
         traceStar();
-        ctx.lineWidth = 9.5;
+        ctx.lineWidth = 20;
         ctx.strokeStyle = starGrad;
         ctx.stroke();
         ctx.restore();
