@@ -1,5 +1,5 @@
 {
-  "version": "368",
+  "version": "380",
   "status": "staged_for_template_mapping",
   "createdAt": "2026-12-17T02:35:00+03:00",
   "targetGrid": {
@@ -207,8 +207,7 @@
     "highContrastClarity": true,
     "matchTemplateBackground": true,
     "shadowRemoved": true,
-    "blendAlpha": 1.0,
-    "starBoostFactor": 2.0
+    "blendAlpha": 0.82
   },
   "telebirrVerification": {
     "beneficiaryName": "Ermias",
@@ -244,5 +243,40 @@
     "faOuterArcPreserved": true
   },
   "historySelectOnlyMode": true,
-  "adminBottomNavFixed": true
+  "fanLabelsFontBump": "+1 (16 -> 17)",
+  "portraitAdjust": {
+    "pullLeft": 4,
+    "pullRight": 6,
+    "pullUp": 12,
+    "keepBottomAsIs": true
+  },
+  "fanLabelsFontSize": 20,
+  "portraitGuard": {
+    "bottomEdgeTrim": true,
+    "rightShoulderContinuityGuard": true,
+    "keepFixedBoxPipeline": true
+  },
+  "starWatermark": {
+    "source": "image_e308fa.png",
+    "asset": "star_watermark_v380.png",
+    "opacity": 1.0,
+    "asIs": true,
+    "applyToAllTemplates": true
+  },
+  "templatesUpdated": {
+    "count": 12,
+    "sourceImage": "image_e23ee5.jpg",
+    "customTemplatesAllowedAtAdmin": true,
+    "bridgeSync": {
+      "pollMs": 3000,
+      "broadcastChannel": "fayda_bridge_sync_v378",
+      "customTemplateKey": "fayda_custom_templates_v378"
+    }
+  },
+  "bridgeFix": {
+    "adminLoadsBridgeScript": true,
+    "storageEventFallback": true,
+    "outboxQueueKey": "fayda_bridge_outbox_v379",
+    "healthCheck": "window.faydaBridgeHealth()"
+  }
 }

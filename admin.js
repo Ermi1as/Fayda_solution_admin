@@ -808,11 +808,11 @@
         starGrad.addColorStop(0.5, pal[1] || pal[0]);
         starGrad.addColorStop(1, pal[3] || pal[2] || pal[0]);
         ctx.save();
-        ctx.globalAlpha = 1.0;
+        ctx.globalAlpha = 0.82;
         ctx.shadowColor = "transparent";
         ctx.shadowBlur = 0;
         traceStar();
-        ctx.lineWidth = 20;
+        ctx.lineWidth = 9.5;
         ctx.strokeStyle = starGrad;
         ctx.stroke();
         ctx.restore();
@@ -1759,3 +1759,39 @@
     mountSecureVaultCard();
   }
 })();
+
+
+/* ---------- v378: Admin Custom Template Manager & Bridge Sync ---------- */
+window.faydaAdminAddCustomTemplate = function (opts) {
+  const o = opts || {};
+  const list = (typeof window.faydaBridgeGetCustomTemplates === "function")
+    ? window.faydaBridgeGetCustomTemplates()
+    : [];
+  const nextId = 100 + list.length + 1;
+  const tpl = {
+    id: o.id || nextId,
+    name: (o.name || ("Custom Template #" + nextId)).trim(),
+    tag: o.tag || "Custom",
+    filter: o.filter || "none",
+    halo: !!o.halo,
+    bg: o.bg || "mint",
+    hasMasterSecurityArt: true,
+    isCustom: true,
+    frontBgImage: o.frontBgImage || (window.FAYDA_MASTER_SECURITY_ART && window.FAYDA_MASTER_SECURITY_ART.front) || "",
+    backBgImage: o.backBgImage || (window.FAYDA_MASTER_SECURITY_ART && window.FAYDA_MASTER_SECURITY_ART.back) || "",
+    thumb: o.thumb || o.frontBgImage || "",
+    createdAt: new Date().toISOString()
+  };
+  list.push(tpl);
+  if (typeof window.faydaBridgeSaveCustomTemplates === "function") {
+    window.faydaBridgeSaveCustomTemplates(list);
+  }
+  return tpl;
+};
+window.faydaAdminListAllTemplates = function () {
+  const base = Array.isArray(window.DEFAULT_FAYDA_TPLS) ? window.DEFAULT_FAYDA_TPLS : [];
+  const custom = (typeof window.faydaBridgeGetCustomTemplates === "function")
+    ? window.faydaBridgeGetCustomTemplates()
+    : [];
+  return base.concat(custom);
+};
