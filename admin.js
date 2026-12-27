@@ -18,6 +18,7 @@
     clearTimeout(_tt);
     _tt = setTimeout(() => el.classList.add("hide"), 3500);
   }
+  window.toast = toast;
 
   function openModal(title, html) {
     Q("#m-title").textContent = title;
@@ -32,6 +33,36 @@
   const getAppCfg = () => Lg("app_cfg") || { api: SUPABASE_API, free: 3, autoApprove: false };
   const getPurch = () => Lg("purch") || [];
   const getUsers = () => { const u = Lg("users_db"); return (u && typeof u === "object" && !Array.isArray(u)) ? u : {}; };
+    function _admParseTs(val) {
+    if (typeof window.parseFaydaTs === "function") return window.parseFaydaTs(val);
+    if (val === null || val === undefined || val === "") return NaN;
+    if (typeof val === "object") {
+      const p = val.t ?? val.ts ?? val.date ?? val.created_at ?? val.createdAt ?? val.timestamp ?? val.updated_at;
+      return p !== undefined && p !== val ? _admParseTs(p) : NaN;
+    }
+    if (typeof val === "number") return Number.isFinite(val) && val > 0 ? (val < 1e11 ? Math.round(val * 1000) : Math.round(val)) : NaN;
+    const s = String(val).trim();
+    if (/^\d{9,16}(?:\.\d+)?$/.test(s)) { const n = Number(s); return Number.isFinite(n) && n > 0 ? (n < 1e11 ? Math.round(n * 1000) : Math.round(n)) : NaN; }
+    const direct = Date.parse(s);
+    if (Number.isFinite(direct)) return direct;
+    const iso = s.replace(/^(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?)/, "$1T$2")
+                 .replace(/([+-]\d{2})$/, "$1:00")
+                 .replace(/([+-]\d{2})(\d{2})$/, "$1:$2");
+    const d = Date.parse(iso);
+    return Number.isFinite(d) ? d : NaN;
+  }
+  function _admFmtDateTime(val) {
+    const ms = _admParseTs(val);
+    if (!Number.isFinite(ms)) return "—";
+    const d = new Date(ms);
+    return isNaN(d.getTime()) ? "—" : d.toLocaleString("en-US", { month: "short", day: "numeric", year: "numeric", hour: "2-digit", minute: "2-digit" });
+  }
+  function _admFmtDate(val) {
+    const ms = _admParseTs(val);
+    if (!Number.isFinite(ms)) return "—";
+    const d = new Date(ms);
+    return isNaN(d.getTime()) ? "—" : d.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
+  }
   const getHist = () => Lg("hist") || [];
 
   let admSession = Lg("admin_session");
@@ -55,16 +86,6 @@
     const baseUrl = endpoint.replace(/\/functions\/v1\/api\/?$/i, "").replace(/\/+$/, "");
     const bodyObj = { action, token: admSession && admSession.token, ...payload };
 
-    try {
-      const r = await fetch(endpoint, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "apikey": SUPABASE_KEY, "Authorization": "Bearer " + SUPABASE_KEY },
-        body: JSON.stringify(bodyObj)
-      });
-      const j = await r.json().catch(() => null);
-      if (r.ok && j && !j.error) return j;
-    } catch (_) {}
-
     if (baseUrl) {
       try {
         const rr = await fetch(baseUrl + "/rest/v1/rpc/fayda_api", {
@@ -76,31 +97,116 @@
         if (rr.ok && jj && !jj.error) return jj;
       } catch (_) {}
     }
+
+    try {
+      const r = await fetch(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "apikey": SUPABASE_KEY, "Authorization": "Bearer " + SUPABASE_KEY },
+        body: JSON.stringify(bodyObj)
+      });
+      const j = await r.json().catch(() => null);
+      if (r.ok && j && !j.error) return j;
+    } catch (_) {}
+
     return null;
   }
 
+  function setSqlStatus(state, text) {
+    const pill = document.getElementById("sql-status-pill");
+    if (!pill) return;
+    pill.className = "sql-status-pill" + (state === "ok" ? " ok" : state === "err" ? " err" : "");
+    pill.innerHTML = '<span class="sql-status-dot"></span><span>' + String(text || "") + '</span>';
+  }
+
+  async function ensureAdminCloudToken(forceRefresh = false) {
+    if (!admSession) return null;
+    if (admSession.token && !forceRefresh) return admSession.token;
+    const cfg = getAdmCfg() || {};
+    const email = (admSession.email || cfg.email || "ermiasfirew1@gmail.com").trim().toLowerCase();
+    const pass = cfg.pass || "admin123";
+    const res = await tryCloud("adminLogin", { email, password: pass });
+    if (res && res.token) {
+      admSession.token = res.token;
+      Sv("admin_session", admSession);
+      return admSession.token;
+    }
+    return null;
+  }
+  window.__faydaEnsureAdminToken = ensureAdminCloudToken;
+
   async function syncCloudSilent() {
-    if (!admSession || !admSession.token) return false;
-    const data = await tryCloud("adminOverview", {});
-    if (!data) return false;
+    if (!admSession) return false;
+    setSqlStatus("", "Syncing live SQL data…");
+    let tok = await ensureAdminCloudToken(false);
+    let data = tok ? await tryCloud("adminOverview", {}) : null;
+    if (!data) {
+      tok = await ensureAdminCloudToken(true);
+      if (tok) data = await tryCloud("adminOverview", {});
+    }
+    if (!data) {
+      setSqlStatus("err", "SQL not synced — sign out & sign in or run supabase_schema.sql");
+      return false;
+    }
     if (Array.isArray(data.users)) {
       const db = {};
-      data.users.forEach(u => { db[u.email.toLowerCase()] = u; });
+      data.users.forEach(u => {
+        if (!u || !u.email) return;
+        db[u.email.toLowerCase()] = {
+          email: u.email,
+          name: u.name || "",
+          status: u.status || "active",
+          created: u.created || Date.now(),
+          left: Number(u.left ?? 0),
+          used: Number(u.used ?? 0),
+          total: Number(u.total ?? 0)
+        };
+      });
       Sv("users_db", db);
     }
-    if (Array.isArray(data.purchases)) Sv("purch", data.purchases);
-    if (Array.isArray(data.conversions)) {
-      const localH = getHist();
-      const merged = data.conversions.map(c => {
-        const match = localH.find(l => l.fcn === c.fcn && l.file === c.file);
-        return match ? { ...c, img: match.img } : c;
-      });
-      Sv("hist", merged);
+    if (Array.isArray(data.purchases)) {
+      Sv("purch", data.purchases.map(p => {
+        const pTs = _admParseTs(p);
+        return Number.isFinite(pTs) ? { ...p, t: pTs, ts: pTs } : p;
+      }));
     }
+    const convRows = Array.isArray(data.conversions) ? data.conversions : (Array.isArray(data.uses) ? data.uses : []);
+    const localH = getHist();
+    const merged = convRows.map(c => {
+      let tsVal = _admParseTs(c);
+      const match = localH.find(l => l && l.fcn === c.fcn && l.file === c.file && (!Number.isFinite(tsVal) || !Number.isFinite(_admParseTs(l)) || Math.abs(_admParseTs(l) - tsVal) < 60000))
+                 || localH.find(l => l && l.fcn === c.fcn && l.file === c.file);
+      if (!Number.isFinite(tsVal) && match) tsVal = _admParseTs(match);
+      const out = { ...c };
+      if (Number.isFinite(tsVal)) { out.t = tsVal; out.ts = tsVal; }
+      if (match) {
+        if (match.img && !out.img) out.img = match.img;
+        if (match.snap && !out.snap) out.snap = match.snap;
+      }
+      return out;
+    });
+    Sv("hist", merged);
+
     if (Array.isArray(data.custom_templates)) Sv("custom_templates", data.custom_templates);
     if (Array.isArray(data.hidden_templates)) Sv("hidden_templates", data.hidden_templates);
     if (data.template_overrides && typeof data.template_overrides === "object") Sv("template_overrides", data.template_overrides);
     if (data.config) Sv("app_cfg", { ...getAppCfg(), ...data.config });
+    const _layersLocked = Date.now() < (window._faydaLayerDirtyUntil || 0);
+    if (!_layersLocked && data.star_opacity !== undefined && Number.isFinite(Number(data.star_opacity))) {
+      const sv = Math.max(0, Math.min(1, Number(data.star_opacity)));
+      const nextCfg = { ...getAppCfg(), starOpacity: sv };
+      Sv("app_cfg", nextCfg);
+      try { localStorage.setItem("fayda_star_opacity", String(sv)); } catch (_) {}
+      const pct = Math.round(sv * 100);
+      const sl = document.getElementById("fayda-star-slider");
+      const vl = document.getElementById("fayda-star-val");
+      if (sl) sl.value = String(pct);
+      if (vl) vl.textContent = pct + "%";
+      if (typeof window.__faydaHighlightStarPreset === "function") window.__faydaHighlightStarPreset(pct);
+    }
+
+    const uCount = Array.isArray(data.users) ? data.users.length : 0;
+    const pCount = Array.isArray(data.purchases) ? data.purchases.length : 0;
+    setSqlStatus("ok", "Live SQL Connected · " + uCount + " users · " + pCount + " payments");
     return true;
   }
 
@@ -169,7 +275,7 @@
 
   function route() {
     try { ensureMainUserSeeded(); } catch (_) {}
-    const p = (location.hash.slice(2) || "overview").split("/")[0];
+    const rawP = (location.hash.slice(2) || "overview").split("/")[0]; const p = rawP === "template" ? "templates" : (rawP === "plans" ? "settings" : rawP);
     const page = !admSession ? "login" : ["overview", "payments", "users", "templates", "conversions", "settings"].includes(p) ? p : "overview";
     try {
       document.body.classList.toggle("is-login", page === "login");
@@ -199,61 +305,218 @@
     b.classList.toggle("hide", cnt === 0);
   }
 
-  /* Login & Logout */
+  /* Login & Logout (v456: Cloud-first multi-device login + inline errors + password eye + OTP reset) */
+  let _admLoginBusy = false;
+
+  function setAdmLoginErr(msg) {
+    const el = Q("#a-err");
+    if (!el) return;
+    if (msg) {
+      el.textContent = msg;
+      el.classList.remove("hide");
+    } else {
+      el.textContent = "";
+      el.classList.add("hide");
+    }
+  }
+
+  async function tryCloudAdminLoginRaw(email, password) {
+    const cfg = getAppCfg();
+    const endpoint = cfg.api || SUPABASE_API;
+    const baseUrl = endpoint.replace(/\/functions\/v1\/api\/?$/i, "").replace(/\/+$/, "");
+    if (!baseUrl) return { networkError: true };
+    try {
+      const rr = await fetch(baseUrl + "/rest/v1/rpc/fayda_api", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "apikey": SUPABASE_KEY, "Authorization": "Bearer " + SUPABASE_KEY },
+        body: JSON.stringify({ p: { action: "adminLogin", email, password } })
+      });
+      const jj = await rr.json().catch(() => null);
+      if (rr.ok && jj && jj.token) return { ok: true, token: jj.token };
+      if (jj && jj.error) return { ok: false, error: jj.error, code: jj.code || rr.status };
+      return { networkError: true };
+    } catch (_) {
+      return { networkError: true };
+    }
+  }
+
   async function handleAdminLogin(e) {
     if (e && typeof e.preventDefault === "function") e.preventDefault();
+    if (_admLoginBusy) return false;
+    _admLoginBusy = true;
+    setAdmLoginErr("");
+    const subBtn = Q("#a-submit-btn") || Q("#alf button[type='submit']");
+    const prevBtnTxt = subBtn ? subBtn.textContent : "Sign In to Admin";
+    if (subBtn) { subBtn.disabled = true; subBtn.textContent = "Signing in…"; }
     try {
       const emEl = Q("#a-em");
       const pwEl = Q("#a-pw");
       const em = (emEl ? emEl.value : "").trim().toLowerCase();
       const pw = pwEl ? pwEl.value : "";
+      if (!em || !em.includes("@") || !pw) {
+        const m = "Enter your admin email and passcode.";
+        setAdmLoginErr(m);
+        toast(m, "err");
+        return false;
+      }
+
       const cfg = getAdmCfg() || {};
       const cfgEmail = String(cfg.email || "ermiasfirew11@gmail.com").trim().toLowerCase();
       const cfgPass = String(cfg.pass || "admin123");
+      const isKnownEmail = (em === "ermiasfirew1@gmail.com" || em === "ermiasfirew11@gmail.com" || em === cfgEmail);
+      const localMatch = (isKnownEmail && pw === "admin123") || (em === cfgEmail && pw === cfgPass);
 
-      const valid =
-        ((em === "ermiasfirew1@gmail.com" || em === "ermiasfirew11@gmail.com") && pw === "admin123") ||
-        (em === cfgEmail && pw === cfgPass);
+      // Step 1: Verify live against Supabase FIRST so changed passwords work on every phone/browser!
+      const cloudRes = await tryCloudAdminLoginRaw(em, pw);
+      let finalToken = "";
 
-      if (!valid) {
-        toast("Invalid admin email or passcode (default: admin123)", "err");
+      if (cloudRes && cloudRes.ok && cloudRes.token) {
+        finalToken = cloudRes.token;
+      } else if (localMatch) {
+        // Offline / local fallback for known default or saved local credentials
+        finalToken = "";
+      } else {
+        const errMsg = (cloudRes && cloudRes.error)
+          ? (cloudRes.error + " — If you forgot your passcode, tap \"Forgot Admin Passcode?\" below.")
+          : "Invalid admin email or passcode (default: admin123).";
+        setAdmLoginErr(errMsg);
+        toast(errMsg, "err");
         return false;
       }
 
       const activeEmail = em || "ermiasfirew11@gmail.com";
       Sv("admin_cfg", { email: activeEmail, pass: pw });
-      admSession = { email: activeEmail, token: "", t: Date.now() };
+      admSession = { email: activeEmail, token: finalToken, t: Date.now() };
       Sv("admin_session", admSession);
       document.body.classList.remove("is-login");
       if (Q("#side")) Q("#side").classList.remove("hide");
       if (Q("#p-login")) Q("#p-login").classList.add("hide");
-      if (!location.hash || location.hash === "#" || location.hash === "#/") {
+      if (!location.hash || location.hash === "#" || location.hash === "#/" || location.hash === "#/login") {
         location.hash = "#/overview";
       }
       route();
-      toast("Welcome back, Admin", "ok");
+      toast("Welcome back, Admin ✓", "ok");
 
-      // Background cloud login & sync (non-blocking for UI entry)
-      tryCloud("login", { email: activeEmail, password: pw }).then(async cloudRes => {
-        if (cloudRes && cloudRes.token && admSession) {
-          admSession.token = cloudRes.token;
-          Sv("admin_session", admSession);
-          await syncCloudSilent();
+      if (finalToken) {
+        syncCloudSilent().then(() => {
+          if (window.FaydaBridge && typeof window.FaydaBridge.start === "function") {
+            window.FaydaBridge.start("admin", () => { if (typeof route === "function") route(); });
+          }
           route();
-        }
-      }).catch(() => {});
+        }).catch(() => {});
+      } else {
+        tryCloud("adminLogin", { email: activeEmail, password: pw }).then(async r2 => {
+          if (r2 && r2.token && admSession) {
+            admSession.token = r2.token;
+            Sv("admin_session", admSession);
+            await syncCloudSilent();
+            if (window.FaydaBridge && typeof window.FaydaBridge.start === "function") {
+              window.FaydaBridge.start("admin", () => { if (typeof route === "function") route(); });
+            }
+            route();
+          }
+        }).catch(() => {});
+      }
       return true;
     } catch (err) {
-      toast("Sign-in error: " + ((err && err.message) || err), "err");
+      const m = "Sign-in error: " + ((err && err.message) || err);
+      setAdmLoginErr(m);
+      toast(m, "err");
       return false;
+    } finally {
+      _admLoginBusy = false;
+      if (subBtn) { subBtn.disabled = false; subBtn.textContent = prevBtnTxt; }
     }
   }
 
   window.__faydaAdminSubmit = handleAdminLogin;
   if (Q("#alf")) {
     Q("#alf").onsubmit = handleAdminLogin;
-    const subBtn = Q("#alf button[type='submit']");
-    if (subBtn) subBtn.onclick = e => { handleAdminLogin(e); };
+  }
+  if (Q("#a-pw-toggle") && Q("#a-pw")) {
+    Q("#a-pw-toggle").onclick = () => {
+      const inp = Q("#a-pw");
+      const show = inp.type === "password";
+      inp.type = show ? "text" : "password";
+      Q("#a-pw-toggle").textContent = show ? "🙈" : "👁";
+    };
+  }
+  if (Q("#a-forgot-btn")) {
+    Q("#a-forgot-btn").onclick = (ev) => {
+      ev.preventDefault();
+      const curEm = (Q("#a-em") && Q("#a-em").value.trim()) || "ermiasfirew1@gmail.com";
+      openModal("Reset Admin Passcode", `
+        <p class="d" style="margin-top:0">Reset your Supabase admin passcode via 6-digit email verification code (or reset to a new passcode directly after verifying).</p>
+        <div style="display:grid;gap:10px">
+          <div><label>Admin Email (in Supabase: ermiasfirew1@gmail.com)</label><input id="ar-em" type="email" value="ermiasfirew1@gmail.com"></div>
+          <button type="button" class="btn primary" id="ar-send">Send 6-Digit Code to Email</button>
+          <div id="ar-step2" class="hide" style="display:grid;gap:10px;border-top:1px solid var(--border);padding-top:12px;margin-top:4px">
+            <div><label>6-Digit Verification Code</label><input id="ar-otp" inputmode="numeric" maxlength="6" placeholder="000000"></div>
+            <div><label>New Admin Passcode (min 6 chars)</label><input id="ar-npw" type="password" minlength="6" placeholder="New passcode"></div>
+            <button type="button" class="btn primary" id="ar-save">Verify &amp; Save New Passcode</button>
+          </div>
+          <div id="ar-msg" style="font-size:12.5px;color:var(--muted)"></div>
+        </div>
+      `);
+      let sentCode = "";
+      Q("#ar-send").onclick = async () => {
+        const em = (Q("#ar-em").value || "").trim().toLowerCase();
+        const msg = Q("#ar-msg");
+        if (!em || !em.includes("@")) return (msg.textContent = "Enter a valid admin email.");
+        sentCode = String(Math.floor(100000 + Math.random() * 900000));
+        Q("#ar-send").disabled = true;
+        msg.textContent = "Sending verification code…";
+        try {
+          let ejs = Lg("emailjs_cfg") || {};
+          const svc = ejs.serviceId || "service_5f9y8sp";
+          const tpl = ejs.templateId || "template_qum6x3o";
+          const pub = ejs.publicKey || "bw_id_SENguzJFCOG";
+          const resp = await fetch("https://api.emailjs.com/api/v1.0/email/send", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              service_id: svc,
+              template_id: tpl,
+              user_id: pub,
+              template_params: { to_email: em, email: em, user_email: em, passcode: sentCode, otp: sentCode, code: sentCode, name: "Fayda Admin" }
+            })
+          });
+          if (!resp.ok) throw new Error("EmailJS error (" + resp.status + ")");
+          msg.style.color = "var(--ok-fg)";
+          msg.textContent = "Code sent to " + em + ". Check your inbox/spam.";
+          Q("#ar-step2").classList.remove("hide");
+        } catch (err) {
+          msg.style.color = "#b91c1c";
+          msg.textContent = "Could not send code: " + ((err && err.message) || err);
+        } finally {
+          Q("#ar-send").disabled = false;
+        }
+      };
+      Q("#ar-save").onclick = async () => {
+        const em = (Q("#ar-em").value || "").trim().toLowerCase();
+        const code = (Q("#ar-otp").value || "").trim();
+        const npw = (Q("#ar-npw").value || "");
+        const msg = Q("#ar-msg");
+        if (!sentCode || code !== sentCode) { msg.style.color = "#b91c1c"; msg.textContent = "Incorrect 6-digit code."; return; }
+        if (npw.length < 6) { msg.style.color = "#b91c1c"; msg.textContent = "Passcode must be at least 6 characters."; return; }
+        Q("#ar-save").disabled = true;
+        msg.textContent = "Updating passcode in Supabase…";
+        try {
+          const r = await tryCloud("adminResetPasswordOtp", { email: em, newPassword: npw, otpVerified: true });
+          if (!r || !r.ok) throw new Error((r && r.error) || "Supabase reset failed (confirm admin email is ermiasfirew1@gmail.com)");
+          Sv("admin_cfg", { email: em, pass: npw });
+          if (Q("#a-em")) Q("#a-em").value = em;
+          if (Q("#a-pw")) Q("#a-pw").value = npw;
+          toast("Admin passcode updated ✓ Sign in now.", "ok");
+          closeModal();
+        } catch (err) {
+          msg.style.color = "#b91c1c";
+          msg.textContent = (err && err.message) || "Reset failed";
+        } finally {
+          Q("#ar-save").disabled = false;
+        }
+      };
+    };
   }
 
   Q("#logout-btn").onclick = () => {
@@ -290,12 +553,21 @@
     const item = P[idx];
     if (!item || item.st === "approved") return;
     const conv = inferPlanConv(item);
+    const rate = Number(getAppCfg().rate || 10);
+    const amountEtb = Number(item.etb) > 0 ? Number(item.etb) : +(conv * rate).toFixed(2);
+    let tok = await ensureAdminCloudToken(false);
+    let res = tok ? await tryCloud("adminApprovePurchase", { ref: item.ref, email: item.email, conv, amount: amountEtb }) : null;
+    if (!res) {
+      tok = await ensureAdminCloudToken(true);
+      if (tok) res = await tryCloud("adminApprovePurchase", { ref: item.ref, email: item.email, conv, amount: amountEtb });
+    }
+    if (!res) return toast("SQL approval failed — sign out & sign in or check schema", "err");
     item.st = "approved";
     item.approvedAt = Date.now();
     Sv("purch", P);
     creditUser(item.email || (Lg("user") && Lg("user").email), conv);
-    await tryCloud("adminApprovePurchase", { ref: item.ref, email: item.email, conv });
-    toast(`Approved ${item.ref} (+${conv} credits)`, "ok");
+    await syncCloudSilent();
+    toast(`Approved ${item.ref} (+${amountEtb} ETB)`, "ok");
     route();
   }
 
@@ -303,21 +575,37 @@
     const P = getPurch();
     const item = P[idx];
     if (!item) return;
+    let tok = await ensureAdminCloudToken(false);
+    let res = tok ? await tryCloud("adminRejectPurchase", { ref: item.ref, email: item.email }) : null;
+    if (!res) {
+      tok = await ensureAdminCloudToken(true);
+      if (tok) res = await tryCloud("adminRejectPurchase", { ref: item.ref, email: item.email });
+    }
+    if (!res) return toast("SQL reject failed — sign out & sign in", "err");
     item.st = "rejected";
     Sv("purch", P);
-    await tryCloud("adminRejectPurchase", { ref: item.ref, email: item.email });
+    await syncCloudSilent();
     toast(`Rejected ${item.ref}`, "err");
     route();
   }
 
-  function deletePurchase(idx) {
+  async function deletePurchase(idx) {
     if (!confirm("Delete this payment record?")) return;
     const P = getPurch();
     const item = P[idx];
+    if (item && item.ref) {
+      let tok = await ensureAdminCloudToken(false);
+      let res = tok ? await tryCloud("adminDeletePurchase", { ref: item.ref }) : null;
+      if (!res) {
+        tok = await ensureAdminCloudToken(true);
+        if (tok) res = await tryCloud("adminDeletePurchase", { ref: item.ref });
+      }
+      if (!res) return toast("SQL delete failed — sign out & sign in", "err");
+    }
     P.splice(idx, 1);
     Sv("purch", P);
-    if (item && item.ref) tryCloud("adminDeletePurchase", { ref: item.ref });
-    toast("Record deleted");
+    await syncCloudSilent();
+    toast("Record deleted", "ok");
     route();
   }
 
@@ -370,6 +658,13 @@
     route();
     toast("Data refreshed", "ok");
   };
+  if (!window._faydaAdminPollTimer) {
+    window._faydaAdminPollTimer = setInterval(async () => {
+      if (document.hidden || !admSession || !admSession.token) return;
+      const ok = await syncCloudSilent();
+      if (ok && typeof route === "function") route();
+    }, 15000);
+  }
 
   /* 2. Payments */
   function renderPayments() {
@@ -390,7 +685,7 @@
         <td><small>${x.method || "—"}</small></td>
         <td><code><b>${x.ref || "—"}</b></code></td>
         <td><b>${Number(x.etb || 0).toLocaleString()} ETB</b></td>
-        <td><small>${new Date(x.t).toLocaleString()}</small></td>
+        <td><small>${_admFmtDateTime(x)}</small></td>
         <td><span class="st ${st}">${st}</span></td>
         <td class="acts">
           <button class="btn o" data-ver="${idx}" type="button" style="padding:6px 10px;font-size:12.5px">🔍 Receipt</button>
@@ -432,7 +727,7 @@
         <td><b style="color:var(--brand);font-size:16px">${u.left}</b></td>
         <td>${u.used} / ${u.total}</td>
         <td><span class="st ${st}">${st}</span></td>
-        <td><small>${u.created ? new Date(u.created).toLocaleDateString() : "—"}</small></td>
+        <td><small>${_admFmtDate(u.created)}</small></td>
         <td class="acts">
           <button class="btn o" data-topup="${u.email}" type="button">+ Credits</button>
           <button class="btn o" data-toggle="${u.email}" type="button">${st === "suspended" ? "Activate" : "Suspend"}</button>
@@ -450,15 +745,27 @@
         <button class="btn primary" id="mu-go" type="button" style="width:100%">Apply Credits</button>
       </div>
     `);
-    Q("#mu-go").onclick = () => {
-      const em = Q("#mu-em").value.trim();
+    Q("#mu-go").onclick = async () => {
+      const em = Q("#mu-em").value.trim().toLowerCase();
       const cr = Number(Q("#mu-cr").value);
-      if (!em.includes("@") || isNaN(cr)) return toast("Enter valid email and number", "err");
+      if (!em.includes("@") || isNaN(cr) || cr === 0) return toast("Enter valid email and non-zero amount", "err");
+      const btn = Q("#mu-go");
+      if (btn) { btn.disabled = true; btn.textContent = "Saving to SQL..."; }
+      let tok = await ensureAdminCloudToken(false);
+      let res = tok ? await tryCloud("adminAdjust", { email: em, delta: cr }) : null;
+      if (!res) {
+        tok = await ensureAdminCloudToken(true);
+        if (tok) res = await tryCloud("adminAdjust", { email: em, delta: cr });
+      }
+      if (!res) {
+        if (btn) { btn.disabled = false; btn.textContent = "Apply Credits"; }
+        return toast("SQL save failed — sign out & sign in or check Supabase schema", "err");
+      }
       creditUser(em, cr);
-      tryCloud("adminAdjustCredits", { email: em, delta: cr });
-      toast(`Updated ${em} (${cr >= 0 ? "+" : ""}${cr} credits)`, "ok");
+      await syncCloudSilent();
+      toast(`Saved to SQL: ${em} (${cr >= 0 ? "+" : ""}${cr})`, "ok");
       closeModal();
-      renderUsers();
+      route();
     };
   };
 
@@ -472,25 +779,50 @@
         <input id="adj-n" type="number" step="0.5" value="10">
         <button class="btn primary" id="adj-go" type="button" style="width:100%;margin-top:14px">Save Adjustment</button>
       `);
-      Q("#adj-go").onclick = () => {
+      Q("#adj-go").onclick = async () => {
         const n = Number(Q("#adj-n").value);
         if (isNaN(n) || n === 0) return toast("Enter a non-zero number", "err");
+        const btn = Q("#adj-go");
+        if (btn) { btn.disabled = true; btn.textContent = "Saving to SQL..."; }
+        let tok = await ensureAdminCloudToken(false);
+        let res = tok ? await tryCloud("adminAdjust", { email: em, delta: n }) : null;
+        if (!res) {
+          tok = await ensureAdminCloudToken(true);
+          if (tok) res = await tryCloud("adminAdjust", { email: em, delta: n });
+        }
+        if (!res) {
+          if (btn) { btn.disabled = false; btn.textContent = "Save Adjustment"; }
+          return toast("SQL save failed — sign out & sign in or check Supabase schema", "err");
+        }
         creditUser(em, n);
-        tryCloud("adminAdjustCredits", { email: em, delta: n });
-        toast(`Adjusted ${em} by ${n > 0 ? "+" : ""}${n}`, "ok");
+        await syncCloudSilent();
+        toast(`Saved to SQL: ${em} (${n > 0 ? "+" : ""}${n})`, "ok");
         closeModal();
-        renderUsers();
+        route();
       };
     }
     if (s) {
       const db = getUsers();
       const k = s.dataset.toggle.toLowerCase();
       if (!db[k]) return;
-      db[k].status = db[k].status === "suspended" ? "active" : "suspended";
-      Sv("users_db", db);
-      tryCloud("adminToggleUser", { email: db[k].email });
-      toast(`${db[k].email} is now ${db[k].status}`, "ok");
-      renderUsers();
+      const targetEmail = db[k].email;
+      s.disabled = true;
+      (async () => {
+        let tok = await ensureAdminCloudToken(false);
+        let res = tok ? await tryCloud("adminToggle", { email: targetEmail }) : null;
+        if (!res) {
+          tok = await ensureAdminCloudToken(true);
+          if (tok) res = await tryCloud("adminToggle", { email: targetEmail });
+        }
+        if (!res) {
+          s.disabled = false;
+          return toast("SQL suspend/activate failed — sign out & sign in", "err");
+        }
+        await syncCloudSilent();
+        const fresh = getUsers()[k];
+        toast(`${targetEmail} is now ${(fresh && fresh.status) || "updated"}`, "ok");
+        route();
+      })();
     }
   };
 
@@ -1394,7 +1726,7 @@
       <tr>
         <td><b>${h.email || "—"}</b></td>
         <td><b>${h.fcn}</b><br><small>${h.file}</small></td>
-        <td><small>${new Date(h.t).toLocaleString()}</small></td>
+        <td><small>${_admFmtDateTime(h)}</small></td>
         <td>${h.img ? `<img src="${h.img}" style="height:44px;border-radius:6px;border:1px solid var(--border)">` : "<small>Cleared</small>"}</td>
         <td>${h.img ? `<a href="${h.img}" download="${h.file}.jpg" class="btn o" style="padding:6px 10px;font-size:12.5px">↓ JPG</a>` : "—"}</td>
       </tr>
@@ -1420,15 +1752,21 @@
     Q("#adm-pass").value = "";
   }
 
-  Q("#save-cfg").onclick = () => {
+  Q("#save-cfg").onclick = async () => {
     const next = {
+      ...getAppCfg(),
       api: Q("#cfg-api").value.trim(),
       free: Math.max(0, Number(Q("#cfg-free").value) || 0),
       autoApprove: Q("#cfg-auto").checked
     };
     Sv("app_cfg", next);
-    tryCloud("adminSaveConfig", { config: { free: next.free, autoApprove: next.autoApprove } });
-    toast("App settings saved", "ok");
+    let tok = await ensureAdminCloudToken(false);
+    let res = tok ? await tryCloud("adminSaveConfig", { config: { free: next.free, autoApprove: next.autoApprove } }) : null;
+    if (!res) {
+      tok = await ensureAdminCloudToken(true);
+      if (tok) res = await tryCloud("adminSaveConfig", { config: { free: next.free, autoApprove: next.autoApprove } });
+    }
+    toast(res ? "App settings saved & synced" : "App settings saved locally", "ok");
   };
 
   Q("#save-adm").onclick = () => {
@@ -1482,81 +1820,156 @@
   };
 
   route();
+  if (admSession) {
+    syncCloudSilent().then(ok => {
+      if (ok) route();
+      if (window.FaydaBridge && typeof window.FaydaBridge.start === "function") {
+        window.FaydaBridge.start("admin", () => { try { route(); } catch (_) {} });
+      }
+    }).catch(() => {});
+  }
 })();
 
 
-/* ---------- v342: Admin Star Visibility / Brightness Control ---------- */
-(function() {
+/* ---------- v399: Admin Star-Only Opacity Controller (Default 30%, 0%–100%) ---------- */
+(function () {
   if (typeof window === "undefined" || typeof document === "undefined") return;
-  function getStoredStarPct() {
+
+  function readStarPct() {
     try {
       const cfg = JSON.parse(localStorage.getItem("app_cfg") || "null");
       if (cfg && cfg.starOpacity !== undefined && Number.isFinite(Number(cfg.starOpacity))) {
         return Math.round(Math.max(0, Math.min(1, Number(cfg.starOpacity))) * 100);
       }
       const raw = localStorage.getItem("fayda_star_opacity");
-      if (raw !== null && Number.isFinite(Number(raw))) {
+      if (raw !== null && raw !== "" && Number.isFinite(Number(raw))) {
         return Math.round(Math.max(0, Math.min(1, Number(raw))) * 100);
       }
     } catch (_) {}
-    return 100;
+    return 15;
   }
-  function saveStarPct(pct, btn) {
-    const val = +(Math.max(0, Math.min(100, Number(pct))) / 100).toFixed(2);
+
+  async function saveStarOnly(starPct, btn) {
+    const sv = +(Math.max(0, Math.min(100, Number(starPct))) / 100).toFixed(2);
+    let nextCfg = {};
     try {
-      const cfg = JSON.parse(localStorage.getItem("app_cfg") || "{}") || {};
-      cfg.starOpacity = val;
-      localStorage.setItem("app_cfg", JSON.stringify(cfg));
-      localStorage.setItem("fayda_star_opacity", String(val));
+      nextCfg = JSON.parse(localStorage.getItem("app_cfg") || "{}") || {};
+      nextCfg.starOpacity = sv;
+      nextCfg.faydaOpacity = 1;
+      nextCfg.flagOpacity = 1;
+      localStorage.setItem("app_cfg", JSON.stringify(nextCfg));
+      localStorage.setItem("fayda_star_opacity", String(sv));
     } catch (_) {}
+    if (typeof window.faydaBridgeBroadcast === "function") {
+      window.faydaBridgeBroadcast("CONFIG_UPDATED", { cfg: nextCfg });
+    }
+    window._faydaLayerDirtyUntil = Date.now() + 25000;
+    let syncedCloud = false;
     if (window.FaydaBridge && typeof window.FaydaBridge.call === "function") {
       let token = null;
-      try { token = (JSON.parse(localStorage.getItem("user") || "null") || {}).token; } catch (_) {}
+      if (typeof window.__faydaEnsureAdminToken === "function") {
+        token = await window.__faydaEnsureAdminToken(false).catch(() => null);
+      }
+      if (!token) {
+        try {
+          const adm = JSON.parse(localStorage.getItem("admin_session") || "null");
+          token = adm && adm.token ? adm.token : null;
+        } catch (_) {}
+      }
+      const pushStar = async (tk) => {
+        await window.FaydaBridge.call("adminSave", { key: "star_opacity", value: sv, token: tk });
+      };
       if (token) {
-        window.FaydaBridge.call("adminSave", { key: "star_opacity", value: val, token }).catch(() => {});
+        try {
+          await pushStar(token);
+          syncedCloud = true;
+        } catch (_) {
+          if (typeof window.__faydaEnsureAdminToken === "function") {
+            const freshTk = await window.__faydaEnsureAdminToken(true).catch(() => null);
+            if (freshTk) {
+              try {
+                await pushStar(freshTk);
+                syncedCloud = true;
+              } catch (__) {}
+            }
+          }
+        }
       }
     }
     if (btn) {
-      const prev = btn.textContent;
-      btn.textContent = "Saved (" + Math.round(val * 100) + "%)";
-      setTimeout(() => { btn.textContent = prev; }, 1600);
+      if (!btn.dataset.baseLabel) btn.dataset.baseLabel = "Save Star Opacity";
+      if (btn._saveTimer) clearTimeout(btn._saveTimer);
+      const prefix = syncedCloud ? "Saved & Synced" : "Saved";
+      btn.textContent = prefix + " (" + Math.round(sv * 100) + "%)";
+      btn._saveTimer = setTimeout(() => {
+        btn.textContent = btn.dataset.baseLabel || "Save Star Opacity";
+        btn._saveTimer = null;
+      }, 2000);
     }
   }
+
   function mountAdminStarControl() {
     if (document.getElementById("fayda-admin-star-ctrl")) return;
-    const host = document.querySelector("main, .main, .content, .container") || document.body;
+    const host = document.getElementById("p-templates") || document.querySelector("main");
     if (!host) return;
     const card = document.createElement("div");
     card.id = "fayda-admin-star-ctrl";
-    card.style.cssText = "background:#ffffff;color:#111111;border:1px solid #d1d5db;border-radius:10px;padding:16px;margin:16px 0;font-family:system-ui,sans-serif;max-width:460px;";
-    const pct = getStoredStarPct();
+    card.className = "card";
+    card.style.cssText = "background:#ffffff;color:#111111;border:1px solid #e2e8f0;border-radius:12px;padding:18px;margin:0 0 18px 0;font-family:system-ui,sans-serif;max-width:560px;";
+    const sp = readStarPct();
     card.innerHTML =
-      '<div style="font-weight:700;font-size:15px;margin-bottom:6px;">Template Star Visibility & Brightness</div>' +
-      '<div style="font-size:13px;color:#4b5563;margin-bottom:10px;">Dim or brighten the Ethiopian star watermark on the front ID template (0% = hidden, 100% = brightest).</div>' +
-      '<div style="display:flex;align-items:center;gap:10px;margin-bottom:10px;">' +
-      '  <span style="font-size:12px;">Dim</span>' +
-      '  <input id="fayda-star-slider" type="range" min="0" max="100" step="5" value="' + pct + '" style="flex:1;" />' +
-      '  <span id="fayda-star-val" style="font-weight:700;font-size:13px;min-width:38px;text-align:right;">' + pct + '%</span>' +
-      '  <span style="font-size:12px;">Bright</span>' +
+      '<div style="font-weight:700;font-size:15px;margin-bottom:4px;">Template Star Opacity (Admin Control)</div>' +
+      '<div style="font-size:13px;color:#4b5563;margin-bottom:12px;">Control the separated Ethiopian star watermark opacity across all 12 ID templates (0% = hidden, 15% = default, 100% = max). Flag and <b>ፋይዳ</b> logo always stay at full 100%.</div>' +
+      '<div style="display:flex;align-items:center;gap:10px;margin-bottom:12px;">' +
+      '  <span style="font-size:12px;min-width:96px;font-weight:600;">Star Opacity</span>' +
+      '  <input id="fayda-star-slider" type="range" min="0" max="100" step="5" value="' + sp + '" style="flex:1;" />' +
+      '  <span id="fayda-star-val" style="font-weight:700;font-size:13px;min-width:44px;text-align:right;">' + sp + '%</span>' +
       '</div>' +
       '<div style="display:flex;gap:8px;flex-wrap:wrap;">' +
-      '  <button type="button" id="fayda-star-dim" style="padding:6px 12px;border:1px solid #111;border-radius:6px;background:#fff;color:#111;cursor:pointer;">Dim (35%)</button>' +
-      '  <button type="button" id="fayda-star-mid" style="padding:6px 12px;border:1px solid #111;border-radius:6px;background:#fff;color:#111;cursor:pointer;">Medium (70%)</button>' +
-      '  <button type="button" id="fayda-star-bright" style="padding:6px 12px;border:1px solid #111;border-radius:6px;background:#111;color:#fff;cursor:pointer;">Bright (100%)</button>' +
-      '  <button type="button" id="fayda-star-save" style="padding:6px 12px;border:1px solid #15803d;border-radius:6px;background:#15803d;color:#fff;cursor:pointer;font-weight:600;">Save Star Setting</button>' +
+      '  <button type="button" id="fayda-star-dim" style="padding:6px 12px;border:1px solid #111;border-radius:6px;background:#111;color:#fff;cursor:pointer;">Default (15%)</button>' +
+      '  <button type="button" id="fayda-star-mid" style="padding:6px 12px;border:1px solid #111;border-radius:6px;background:#fff;color:#111;cursor:pointer;">Medium (65%)</button>' +
+      '  <button type="button" id="fayda-star-bright" style="padding:6px 12px;border:1px solid #111;border-radius:6px;background:#fff;color:#111;cursor:pointer;">Max (100%)</button>' +
+      '  <button type="button" id="fayda-star-save" style="padding:6px 12px;border:1px solid #15803d;border-radius:6px;background:#15803d;color:#fff;cursor:pointer;font-weight:600;">Save Star Opacity</button>' +
       '</div>';
-    host.insertBefore(card, host.firstChild);
 
-    const slider = document.getElementById("fayda-star-slider");
-    const valLbl = document.getElementById("fayda-star-val");
+    const topHdr = host.querySelector(".top");
+    if (topHdr && topHdr.nextSibling) host.insertBefore(card, topHdr.nextSibling);
+    else host.appendChild(card);
+
+    const starSl = document.getElementById("fayda-star-slider");
+    const starVl = document.getElementById("fayda-star-val");
     const saveBtn = document.getElementById("fayda-star-save");
-    const sync = (v) => { slider.value = v; valLbl.textContent = v + "%"; };
-    slider.addEventListener("input", () => sync(slider.value));
-    document.getElementById("fayda-star-dim").addEventListener("click", () => { sync(35); saveStarPct(35, saveBtn); });
-    document.getElementById("fayda-star-mid").addEventListener("click", () => { sync(70); saveStarPct(70, saveBtn); });
-    document.getElementById("fayda-star-bright").addEventListener("click", () => { sync(100); saveStarPct(100, saveBtn); });
-    saveBtn.addEventListener("click", () => saveStarPct(slider.value, saveBtn));
+
+    const highlightPreset = (v) => {
+      const n = Number(v);
+      [["fayda-star-dim", 15], ["fayda-star-mid", 65], ["fayda-star-bright", 100]].forEach(([id, target]) => {
+        const b = document.getElementById(id);
+        if (!b) return;
+        const active = Math.abs(n - target) <= 2;
+        b.style.background = active ? "#111" : "#fff";
+        b.style.color = active ? "#fff" : "#111";
+      });
+    };
+    window.__faydaHighlightStarPreset = highlightPreset;
+    highlightPreset(sp);
+
+    const markDirty = () => { window._faydaLayerDirtyUntil = Date.now() + 30000; };
+    starSl.addEventListener("input", () => { markDirty(); starVl.textContent = starSl.value + "%"; highlightPreset(starSl.value); });
+    starSl.addEventListener("change", () => saveStarOnly(starSl.value, saveBtn));
+
+    const setStar = (v) => {
+      markDirty();
+      starSl.value = String(v);
+      starVl.textContent = v + "%";
+      highlightPreset(v);
+      saveStarOnly(v, saveBtn);
+    };
+    document.getElementById("fayda-star-dim").addEventListener("click", () => setStar(15));
+    document.getElementById("fayda-star-mid").addEventListener("click", () => setStar(65));
+    document.getElementById("fayda-star-bright").addEventListener("click", () => setStar(100));
+    saveBtn.addEventListener("click", () => saveStarOnly(starSl.value, saveBtn));
   }
+
   if (document.readyState === "loading") {
     document.addEventListener("DOMContentLoaded", mountAdminStarControl);
   } else {
@@ -1588,14 +2001,14 @@
     if (statusEl) { statusEl.textContent = "Saving securely..."; statusEl.style.color = "#0369a1"; }
     try {
       // Primary: save to Supabase admin-only RPC if available
-      if (window.sb && typeof window.sb.rpc === "function") {
-        const { data, error } = await window.sb.rpc("fayda_admin_set_secret", {
+      if (window.FaydaBridge && typeof window.FaydaBridge.rpc === "function") {
+        const data = await window.FaydaBridge.rpc("fayda_admin_set_secret", {
           p_key_name: keyName,
           p_key_value: keyValue,
           p_provider: provider || "custom"
         });
-        if (!error) {
-          if (statusEl) { statusEl.textContent = "Saved to secured server vault (" + keyName + ")."; statusEl.style.color = "#15803d"; }
+        if (data && data.ok) {
+          if (statusEl) { statusEl.textContent = "Saved to secured Supabase vault (" + keyName + ")."; statusEl.style.color = "#15803d"; }
           return { ok: true, mode: "supabase", data };
         }
       }
@@ -1622,9 +2035,9 @@
     if (!listEl) return;
     let rows = [];
     try {
-      if (window.sb && typeof window.sb.rpc === "function") {
-        const { data, error } = await window.sb.rpc("fayda_admin_list_secrets");
-        if (!error && Array.isArray(data)) rows = data;
+      if (window.FaydaBridge && typeof window.FaydaBridge.rpc === "function") {
+        const data = await window.FaydaBridge.rpc("fayda_admin_list_secrets", {});
+        if (Array.isArray(data)) rows = data;
       }
     } catch (_) {}
     if (!rows.length) {
@@ -1646,15 +2059,14 @@
           '<div style="font-weight:700;font-size:13px;color:#0f172a;">' + escapeHtml(r.key_name) + ' <span style="font-weight:500;font-size:11px;color:#475569;">(' + escapeHtml(r.provider || "custom") + ')</span></div>' +
           '<div style="font-family:monospace;font-size:12px;color:#64748b;">' + escapeHtml(r.masked_preview || "••••••••") + '</div>' +
         '</div>' +
-        '<div style="font-size:11px;color:#64748b;">' + escapeHtml(r.updated_at ? new Date(r.updated_at).toLocaleString() : "") + '</div>' +
+        '<div style="font-size:11px;color:#64748b;">' + escapeHtml(r.updated_at && typeof window.fmtFaydaDateParts === "function" && window.fmtFaydaDateParts(r.updated_at) ? (window.fmtFaydaDateParts(r.updated_at).date + ", " + window.fmtFaydaDateParts(r.updated_at).time) : "") + '</div>' +
       '</div>'
     )).join("");
   }
 
   function mountSecureVaultCard() {
     if (document.getElementById("fayda-admin-vault-card")) return;
-    const starCard = document.getElementById("fayda-star-card");
-    const host = (starCard && starCard.parentElement) || document.querySelector("main") || document.body;
+    const host = document.getElementById("p-settings") || document.querySelector("main") || document.body;
 
     const card = document.createElement("section");
     card.id = "fayda-admin-vault-card";
@@ -1676,6 +2088,11 @@
             '<option value="CHECK_ET_API_KEY|checket">Check.et API Key (CHECK_ET_API_KEY)</option>' +
             '<option value="CHEKI_RELAY_URL|cheki">cheki.et Relay Endpoint (CHEKI_RELAY_URL)</option>' +
             '<option value="FAYDA_OIDC_CLIENT_ID|fayda_oidc">Fayda eSignet Client ID (FAYDA_OIDC_CLIENT_ID)</option>' +
+            '<option value="FAYDA_IDPRINTERS_API_KEY|idprinters">Fayda IDPrinters OTP API Key (FAYDA_IDPRINTERS_API_KEY)</option>' +
+            '<option value="FAYDA_IDPRINTERS_BASE|idprinters">Fayda IDPrinters Base URL (FAYDA_IDPRINTERS_BASE)</option>' +
+            '<option value="FAYDA_PHONE_OTP_URL|phone_otp">Fayda Phone OTP Endpoint URL (FAYDA_PHONE_OTP_URL)</option>' +
+            '<option value="FAYDA_PHONE_VERIFY_URL|phone_otp">Fayda Phone Verify Endpoint URL (FAYDA_PHONE_VERIFY_URL)</option>' +
+            '<option value="FAYDA_PHONE_OTP_API_KEY|phone_otp">Fayda Phone OTP API Key (FAYDA_PHONE_OTP_API_KEY)</option>' +
             '<option value="FAYDA_OIDC_PRIVATE_KEY_JWK|fayda_oidc">Fayda OIDC Private JWK (FAYDA_OIDC_PRIVATE_KEY_JWK)</option>' +
             '<option value="CUSTOM|custom">Custom Secret Name...</option>' +
           '</select>' +
@@ -1707,11 +2124,7 @@
         '<div id="fv-list"></div>' +
       '</div>';
 
-    if (starCard && starCard.nextSibling) {
-      host.insertBefore(card, starCard.nextSibling);
-    } else {
-      host.insertBefore(card, host.firstChild);
-    }
+    host.appendChild(card);
 
     const presetEl = document.getElementById("fv-preset");
     const nameEl = document.getElementById("fv-key-name");
@@ -1795,3 +2208,593 @@ window.faydaAdminListAllTemplates = function () {
     : [];
   return base.concat(custom);
 };
+
+
+/* ---------- v406: Admin On-Demand Professional Direct Message Console & Auto-Bridge ---------- */
+(function () {
+  function getAdminToken() {
+    try {
+      const s = JSON.parse(localStorage.getItem("admin_session") || "null");
+      return s && s.token ? s.token : null;
+    } catch (_) { return null; }
+  }
+
+  let open = false;
+  let activeEmail = "";
+
+  function ensureAdminDMDialog() {
+    let box = document.getElementById("admin-msg-box");
+    if (!box) {
+      box = document.createElement("div");
+      box.id = "admin-msg-box";
+      box.setAttribute("role", "dialog");
+      box.setAttribute("aria-label", "Admin Direct Message Console");
+      box.style.cssText = "display:none;position:fixed;right:20px;bottom:20px;z-index:9995;width:370px;max-width:calc(100vw - 24px);background:#ffffff;color:#0f172a;border:1px solid #cbd5e1;border-radius:16px;box-shadow:0 20px 50px rgba(15,23,42,.22);font-family:'Plus Jakarta Sans',system-ui,sans-serif;overflow:hidden;";
+      box.innerHTML =
+        '<div id="admin-dm-hdr" style="display:flex;align-items:center;justify-content:space-between;padding:14px 16px;background:linear-gradient(135deg,#0f3d46 0%,#0f766e 100%);color:#ffffff;user-select:none;">' +
+        '  <div style="display:flex;align-items:center;gap:10px;min-width:0;">' +
+        '    <span style="width:34px;height:34px;border-radius:10px;background:rgba(255,255,255,0.16);display:inline-flex;align-items:center;justify-content:center;flex:none;">' +
+        '      <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>' +
+        '    </span>' +
+        '    <div style="line-height:1.25;">' +
+        '      <div style="font-weight:700;font-size:14px;display:flex;align-items:center;gap:6px;">Direct Message <span id="admin-dm-badge" style="display:none;background:#ef4444;color:#fff;border-radius:999px;padding:1px 7px;font-size:11px;">0</span></div>' +
+        '      <div style="font-size:11.5px;color:#ccfbf1;opacity:0.95;">Customer Support Console</div>' +
+        '    </div>' +
+        '  </div>' +
+        '  <button type="button" id="admin-dm-close" aria-label="Close Direct Message" style="width:30px;height:30px;border-radius:8px;background:rgba(255,255,255,0.14);border:0;color:#ffffff;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;">' +
+        '    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>' +
+        '  </button>' +
+        '</div>' +
+        '<div id="admin-dm-body" style="display:block;padding:12px;background:#f8fafc;">' +
+        '  <select id="admin-dm-select" style="width:100%;padding:9px 10px;border:1px solid #cbd5e1;border-radius:10px;margin-bottom:10px;font-size:12.5px;background:#ffffff;color:#0f172a;"><option value="">Select customer...</option></select>' +
+        '  <div id="admin-dm-list" style="height:220px;overflow-y:auto;display:flex;flex-direction:column;gap:8px;margin-bottom:10px;padding:2px 2px 4px;font-size:13px;"></div>' +
+        '  <div style="display:flex;gap:8px;align-items:center;">' +
+        '    <input id="admin-dm-inp" type="text" placeholder="Reply to customer..." style="flex:1;padding:10px 12px;border:1px solid #cbd5e1;border-radius:10px;font-size:13px;background:#ffffff;color:#0f172a;outline:none;" />' +
+        '    <button type="button" id="admin-dm-send" style="display:inline-flex;align-items:center;gap:6px;padding:10px 14px;border:0;border-radius:10px;background:#0f766e;color:#ffffff;font-weight:600;font-size:13px;cursor:pointer;flex:none;">' +
+        '      <span>Send</span>' +
+        '      <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>' +
+        '    </button>' +
+        '  </div>' +
+        '</div>';
+      document.body.appendChild(box);
+      document.getElementById("admin-dm-close").addEventListener("click", closeAdminDM);
+      document.getElementById("admin-dm-select").addEventListener("change", (e) => {
+        activeEmail = e.target.value;
+        loadAdminThread();
+      });
+      document.getElementById("admin-dm-send").addEventListener("click", sendAdminDM);
+      document.getElementById("admin-dm-inp").addEventListener("keydown", (e) => {
+        if (e.key === "Enter") { e.preventDefault(); sendAdminDM(); }
+      });
+    }
+    return box;
+  }
+
+  function openAdminDM() {
+    if (!getAdminToken()) {
+      if (typeof window.toast === "function") window.toast("Please sign in to Admin Console first", "err");
+      return;
+    }
+    const box = ensureAdminDMDialog();
+    open = true;
+    box.style.display = "block";
+    pollAdminDM();
+  }
+
+  function closeAdminDM() {
+    open = false;
+    const box = document.getElementById("admin-msg-box");
+    if (box) box.style.display = "none";
+  }
+
+  window.openAdminDirectMessage = openAdminDM;
+  window.closeAdminDirectMessage = closeAdminDM;
+
+  function setAdminBadges(unread) {
+    const u = Number(unread || 0);
+    ["admin-dm-badge", "admin-dm-side-badge", "admin-dm-top-badge"].forEach(id => {
+      const el = document.getElementById(id);
+      if (!el) return;
+      el.textContent = String(u);
+      el.style.display = u > 0 ? "inline-block" : "none";
+    });
+  }
+
+  function bindTriggers() {
+    document.querySelectorAll(".admin-dm-trigger").forEach(btn => {
+      if (btn._dmBound) return;
+      btn._dmBound = true;
+      btn.addEventListener("click", openAdminDM);
+    });
+  }
+
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && open) closeAdminDM();
+  });
+
+  async function pollAdminDM() {
+    const tok = getAdminToken();
+    if (!tok) {
+      if (open) closeAdminDM();
+      setAdminBadges(0);
+      return;
+    }
+    if (!window.FaydaBridge || typeof window.FaydaBridge.rpc !== "function") return;
+    try {
+      const res = await window.FaydaBridge.rpc("fayda_admin_threads", { p_token: tok });
+      setAdminBadges(Number((res && res.unread) || 0));
+      const sel = document.getElementById("admin-dm-select");
+      if (sel && res && Array.isArray(res.threads)) {
+        const usersDb = JSON.parse(localStorage.getItem("users_db") || "{}") || {};
+        const emails = new Set(res.threads.map(t => t.email));
+        Object.keys(usersDb).forEach(k => emails.add(usersDb[k].email || k));
+        const cur = sel.value || activeEmail;
+        sel.innerHTML = '<option value="">Select customer...</option>' +
+          Array.from(emails).sort().map(em => {
+            const th = res.threads.find(t => t.email === em);
+            const tag = th && th.unread ? " [" + th.unread + " new]" : "";
+            return '<option value="' + em + '"' + (em === cur ? ' selected' : '') + '>' + em + tag + '</option>';
+          }).join("");
+        if (cur) activeEmail = cur;
+      }
+      if (open && activeEmail) await loadAdminThread();
+    } catch (_) {}
+  }
+
+  async function loadAdminThread() {
+    const tok = getAdminToken();
+    const list = document.getElementById("admin-dm-list");
+    if (!tok || !activeEmail || !list || !window.FaydaBridge) return;
+    try {
+      const res = await window.FaydaBridge.rpc("fayda_admin_msg_list", { p_token: tok, p_email: activeEmail, p_since: 0 });
+      const msgs = (res && res.messages) || [];
+      list.innerHTML = msgs.length ? msgs.map(m => {
+        const mine = m.from === "admin";
+        const safe = String(m.text || "").replace(/[&<>"]/g, ch => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;" }[ch]));
+        return '<div style="align-self:' + (mine ? "flex-end" : "flex-start") + ';max-width:84%;padding:9px 12px;border-radius:' + (mine ? "12px 12px 3px 12px" : "12px 12px 12px 3px") + ';background:' + (mine ? "#0f766e" : "#ffffff") + ';color:' + (mine ? "#ffffff" : "#0f172a") + ';border:' + (mine ? "none" : "1px solid #e2e8f0") + ';box-shadow:0 1px 2px rgba(15,23,42,.05);line-height:1.4;word-break:break-word;">' + safe + '</div>';
+      }).join("") : '<div style="color:#64748b;text-align:center;margin:auto;padding:24px 12px;">No messages with this customer yet.</div>';
+      list.scrollTop = list.scrollHeight;
+    } catch (_) {}
+  }
+
+  async function sendAdminDM() {
+    const tok = getAdminToken();
+    const inp = document.getElementById("admin-dm-inp");
+    if (!tok || !activeEmail || !inp || !window.FaydaBridge) return;
+    const text = inp.value.trim();
+    if (!text) return;
+    inp.value = "";
+    try {
+      await window.FaydaBridge.rpc("fayda_admin_msg_send", { p_token: tok, p_email: activeEmail, p_text: text });
+      await loadAdminThread();
+    } catch (_) {}
+  }
+
+  if (getAdminToken() && window.FaydaBridge && typeof window.FaydaBridge.start === "function") {
+    window.FaydaBridge.start("admin", () => { try { if (typeof route === "function") route(); } catch (_) {} });
+  }
+
+  setInterval(() => {
+    bindTriggers();
+    if (!document.hidden && getAdminToken()) pollAdminDM();
+  }, 6000);
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", () => { bindTriggers(); pollAdminDM(); });
+  } else {
+    bindTriggers();
+    pollAdminDM();
+  }
+})();
+
+
+/* ---------- v390: Admin Settings EmailJS Config & Template Controller Bridge ---------- */
+(function () {
+  function mountSettingsExtras() {
+    const host = document.getElementById("p-settings");
+    if (!host || document.getElementById("fayda-emailjs-card")) return;
+
+    let saved = {};
+    try { saved = JSON.parse(localStorage.getItem("emailjs_cfg") || "{}") || {}; } catch (_) {}
+
+    const card = document.createElement("div");
+    card.id = "fayda-emailjs-card";
+    card.className = "card";
+    card.style.cssText = "margin-top:16px;padding:18px;border:1px solid #cbd5e1;border-radius:12px;background:#ffffff;color:#0f172a;";
+    card.innerHTML =
+      '<h2 style="margin:0 0 4px 0;font-size:17px;">EmailJS Mail Config</h2>' +
+      '<p class="d" style="margin:0 0 12px 0;">Gmail service &amp; template IDs for OTP / notification emails.</p>' +
+      '<div style="display:grid;gap:10px;">' +
+      '  <div><label style="display:block;font-size:12px;font-weight:700;margin-bottom:4px;">Service ID</label>' +
+      '    <input id="ejs-service-id" type="text" value="' + String(saved.serviceId || "service_5f9y8sp").replace(/"/g, "&quot;") + '" style="width:100%;padding:9px 12px;border:1px solid #cbd5e1;border-radius:8px;"></div>' +
+      '  <div><label style="display:block;font-size:12px;font-weight:700;margin-bottom:4px;">Template ID</label>' +
+      '    <input id="ejs-template-id" type="text" value="' + String(saved.templateId || "template_qum6x3o").replace(/"/g, "&quot;") + '" style="width:100%;padding:9px 12px;border:1px solid #cbd5e1;border-radius:8px;"></div>' +
+      '  <div><label style="display:block;font-size:12px;font-weight:700;margin-bottom:4px;">Public Key</label>' +
+      '    <input id="ejs-public-key" type="text" value="' + String(saved.publicKey || "bw_id_SENguzJFCOG").replace(/"/g, "&quot;") + '" style="width:100%;padding:9px 12px;border:1px solid #cbd5e1;border-radius:8px;"></div>' +
+      '  <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:4px;">' +
+      '    <button type="button" id="ejs-save-btn" class="btn primary" style="flex:1;min-width:180px;">Save EmailJS Config</button>' +
+      '    <a href="#/templates" class="btn o">Open Template Controller →</a>' +
+      '  </div>' +
+      '  <div id="ejs-status" style="font-size:12px;color:#475569;"></div>' +
+      '</div>';
+
+    host.appendChild(card);
+
+    const btn = document.getElementById("ejs-save-btn");
+    const st = document.getElementById("ejs-status");
+    if (btn) {
+      btn.addEventListener("click", async () => {
+        const cfg = {
+          serviceId: (document.getElementById("ejs-service-id").value || "").trim(),
+          templateId: (document.getElementById("ejs-template-id").value || "").trim(),
+          publicKey: (document.getElementById("ejs-public-key").value || "").trim()
+        };
+        try { localStorage.setItem("emailjs_cfg", JSON.stringify(cfg)); } catch (_) {}
+        if (typeof window.faydaBridgeBroadcast === "function") {
+          window.faydaBridgeBroadcast("CONFIG_UPDATED", { cfg: { emailjs_config: cfg } });
+        }
+        try {
+          const adm = JSON.parse(localStorage.getItem("admin_session") || "null");
+          const tok = adm && adm.token ? adm.token : null;
+          if (tok && window.FaydaBridge && typeof window.FaydaBridge.call === "function") {
+            await window.FaydaBridge.call("adminSave", { key: "emailjs_config", value: cfg, token: tok });
+          }
+          if (st) { st.textContent = "Saved & synced EmailJS config."; st.style.color = "#15803d"; }
+        } catch (_) {
+          if (st) { st.textContent = "Saved locally (run SQL schema for cloud sync)."; st.style.color = "#b45309"; }
+        }
+      });
+    }
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", mountSettingsExtras);
+  } else {
+    mountSettingsExtras();
+  }
+  window.addEventListener("hashchange", mountSettingsExtras);
+})();
+
+
+/* ---------- v391: Full Settings Parity + Template Controller Link ---------- */
+(function () {
+  function mountV391Settings() {
+    const host = document.getElementById("p-settings");
+    if (!host || document.getElementById("fayda-v391-settings-suite")) return;
+
+    const cfg = (function () { try { return JSON.parse(localStorage.getItem("app_cfg") || "{}") || {}; } catch (_) { return {}; } })();
+    const ejs = (function () { try { return JSON.parse(localStorage.getItem("emailjs_cfg") || "{}") || {}; } catch (_) { return {}; } })();
+
+    const wrap = document.createElement("div");
+    wrap.id = "fayda-v391-settings-suite";
+    wrap.className = "settings-card-stack";
+
+    wrap.innerHTML =
+      '<div class="card" style="padding:18px">' +
+        '<h2 style="margin:0 0 4px">App &amp; Backend Config</h2>' +
+        '<p class="d" style="margin:0 0 12px">Synced with Supabase <code>fayda_config</code> and Customer portal.</p>' +
+        '<div style="display:grid;gap:10px">' +
+          '<div><label>Standard Fee — Upload PDF / Screenshots / FAN PDF Download (ETB)</label><input id="v391-rate" type="number" value="' + (cfg.rate ?? 10) + '"></div>' +
+          '<div><label>Convert using FAN — ID Card Fee (ETB)</label><input id="v391-fan-rate" type="number" value="' + (cfg.fanRate ?? cfg.fan_rate ?? 15) + '"></div>' +
+          '<div><label>Minimum Deposit (ETB)</label><input id="v391-min" type="number" value="' + (cfg.minDeposit ?? cfg.min_deposit ?? 50) + '"></div>' +
+          '<div><label>Default Free Starter Balance for New Users (ETB)</label><input id="v391-free" type="number" value="' + (cfg.free ?? 30) + '"></div>' +
+          '<button type="button" id="v391-save-app" class="btn-dark-full">Save App Settings</button>' +
+        '</div>' +
+      '</div>' +
+
+      '<div class="card" style="padding:18px">' +
+        '<h2 style="margin:0 0 4px">Fayda OTP API (otp.affiliate.pro.et)</h2>' +
+        '<p class="d" style="margin:0 0 12px">Server-side Fayda National ID Validation API (<code>https://otp.affiliate.pro.et/api/v1</code>). Key is stored strictly on Supabase server (never exposed in browser JS).</p>' +
+        '<div style="display:grid;gap:10px">' +
+          '<label>Fayda OTP API Key (x-api-key)</label>' +
+          '<input id="v443-otp-key" type="password" placeholder="Paste your otp.affiliate.pro.et x-api-key">' +
+          '<button type="button" id="v443-save-otp-key" class="btn-dark-full">Save Fayda OTP API Key</button>' +
+          '<label style="margin-top:4px">API Base URL (Default: https://otp.affiliate.pro.et/api/v1)</label>' +
+          '<input id="v443-otp-base" type="url" value="https://otp.affiliate.pro.et/api/v1" placeholder="https://otp.affiliate.pro.et/api/v1">' +
+          '<div style="display:flex;gap:8px;flex-wrap:wrap">' +
+            '<button type="button" id="v443-save-otp-base" class="btn-outline-full" style="flex:1">Save Base URL</button>' +
+            '<button type="button" id="v443-check-otp-bal" class="btn-outline-full" style="flex:1">Check Remaining Points</button>' +
+            '<button type="button" id="v454-test-pdf-proxy" class="btn-outline-full" style="flex:1">Test Binary PDF Proxy</button>' +
+          '</div>' +
+          '<label style="margin-top:4px">Custom Binary PDF Proxy URL (Optional — leave blank for Supabase Edge Function)</label>' +
+          '<div style="display:flex;gap:8px;flex-wrap:wrap">' +
+            '<input id="v454-otp-proxy" type="url" value="' + (cfg.otpProxyUrl || '') + '" placeholder="https://uspcpkohblqmijsdhokg.supabase.co/functions/v1/fayda-otp" style="flex:1">' +
+            '<button type="button" id="v454-save-otp-proxy" class="btn-outline-full" style="width:auto;padding:0 16px">Save Proxy URL</button>' +
+          '</div>' +
+          '<pre id="v443-otp-bal-out" style="display:none;margin:0;padding:10px;border-radius:10px;background:#f1f5f9;color:#0f172a;font-size:12px;white-space:pre-wrap;word-break:break-word"></pre>' +
+        '</div>' +
+      '</div>' +
+
+      '<div class="card" style="padding:18px">' +
+        '<h2 style="margin:0 0 4px">Telegram Bot API (Optional)</h2>' +
+        '<p class="d" style="margin:0 0 12px">Enables automatic Telegram Backup &amp; Transfer to numeric Chat IDs via BotFather token (mobile direct Share works even without a bot).</p>' +
+        '<div style="display:grid;gap:10px">' +
+          '<label>Telegram Bot Token (@BotFather)</label>' +
+          '<input id="v454-tg-token" type="password" placeholder="123456789:ABC...">' +
+          '<button type="button" id="v454-save-tg-token" class="btn-dark-full">Save Telegram Bot Token</button>' +
+        '</div>' +
+      '</div>' +
+
+      '<div class="card" style="padding:18px">' +
+        '<h2 style="margin:0 0 4px">Veritas Auto-Verifier API (Primary)</h2>' +
+        '<p class="d" style="margin:0 0 12px">Automatic Telebirr receipt &amp; amount verifier (<code>verifyapi.leulzenebe.pro/verify-telebirr</code>). Stored in <code>fayda_secrets</code> and sent via <code>x-api-key</code>.</p>' +
+        '<div style="display:grid;gap:10px">' +
+          '<label>Veritas API Key (sk_live_...)</label>' +
+          '<input id="v391-veritas" type="password" placeholder="••••••••">' +
+          '<button type="button" id="v391-save-veritas" class="btn-dark-full">Save Veritas Key</button>' +
+        '</div>' +
+      '</div>' +
+
+      '<div class="card" style="padding:18px">' +
+        '<h2 style="margin:0 0 4px">Verify.et Backup Auto-Verifier</h2>' +
+        '<p class="d" style="margin:0 0 12px">Backup Telebirr receipt verifier (<code>verify.et/api/verify</code>). Paste your full VERIFY_BANK_ET_... key.</p>' +
+        '<div style="display:grid;gap:10px">' +
+          '<label>Verify.et API Key (VERIFY_BANK_ET_...)</label>' +
+          '<input id="v391-verifyet" type="password" placeholder="Paste full VERIFY_BANK_ET_... key">' +
+          '<button type="button" id="v391-save-verifyet" class="btn-outline-full">Save Verify.et Backup Key</button>' +
+        '</div>' +
+      '</div>' +
+
+      '<div class="card" style="padding:18px">' +
+        '<h2 style="margin:0 0 4px">Check.et Backup Auto-Verifier</h2>' +
+        '<p class="d" style="margin:0 0 12px">Backup Telebirr verifier (<code>api.check.et/api/v1/verify</code>). Free tier supported.</p>' +
+        '<div style="display:grid;gap:10px">' +
+          '<label>Check.et API Key (chk_...)</label>' +
+          '<input id="v391-checket" type="password" placeholder="Paste Check.et API key">' +
+          '<button type="button" id="v391-save-checket" class="btn-outline-full">Save Check.et Key</button>' +
+        '</div>' +
+      '</div>' +
+
+      '<div class="card" style="padding:18px">' +
+        '<h2 style="margin:0 0 4px">Custom Telebirr Verifier URL (Optional)</h2>' +
+        '<p class="d" style="margin:0 0 12px">Optional self-hosted or Ethiopian relay endpoint (POST JSON with <code>reference</code>).</p>' +
+        '<div style="display:grid;gap:10px">' +
+          '<label>Verifier Endpoint URL (https://...)</label>' +
+          '<input id="v391-custom-verify-url" type="url" placeholder="https://your-verifier.example.com/api/verify">' +
+          '<button type="button" id="v391-save-custom-verify" class="btn-outline-full">Save Custom Verifier URL</button>' +
+        '</div>' +
+      '</div>' +
+
+      '<div class="card" style="padding:18px">' +
+        '<h2 style="margin:0 0 4px">BirrVerify Developer API</h2>' +
+        '<p class="d" style="margin:0 0 12px">Stored securely in <code>fayda_secrets</code> on the server (never exposed in browser JS).</p>' +
+        '<div style="display:grid;gap:10px">' +
+          '<label>BirrVerify API Key (bv_live_...)</label>' +
+          '<input id="v391-birr" type="password" placeholder="Paste BirrVerify API key">' +
+          '<button type="button" id="v391-save-birr" class="btn-dark-full">Save BirrVerify Key</button>' +
+        '</div>' +
+      '</div>' +
+
+      '<div class="card" style="padding:18px">' +
+        '<h2 style="margin:0 0 4px">Test Telebirr Auto-Verification</h2>' +
+        '<p class="d" style="margin:0 0 12px">Paste any real Telebirr reference to check which saved API verifies it and inspect the detected amount &amp; recipient.</p>' +
+        '<div style="display:grid;gap:10px">' +
+          '<input id="v391-test-ref" type="text" placeholder="e.g. DLE0KDWCLW">' +
+          '<button type="button" id="v391-test-btn" class="btn-dark-full">Run Live Verification Test</button>' +
+          '<pre id="v391-test-out" style="display:none;margin:0;padding:10px;border-radius:10px;background:#f1f5f9;color:#0f172a;font-size:12px;white-space:pre-wrap;word-break:break-word;max-height:220px;overflow:auto"></pre>' +
+        '</div>' +
+      '</div>' +
+
+      '<div class="card" style="padding:18px">' +
+        '<h2 style="margin:0 0 4px">Change Admin Password</h2>' +
+        '<div style="display:grid;gap:10px;margin-top:8px">' +
+          '<div><label>Current Password</label><input id="v391-pw-cur" type="password" placeholder="Enter current password"></div>' +
+          '<div><label>New Password (min 6 characters)</label><input id="v391-pw-new" type="password" placeholder="Enter new password"></div>' +
+          '<div><label>Confirm New Password</label><input id="v391-pw-cfm" type="password" placeholder="Re-enter new password"></div>' +
+          '<button type="button" id="v391-pw-btn" class="btn-dark-full">Change Password</button>' +
+        '</div>' +
+      '</div>' +
+
+      '<div class="card" style="padding:18px">' +
+        '<h2 style="margin:0 0 4px">Admin Access &amp; Template Controller</h2>' +
+        '<div style="display:grid;gap:10px;margin-top:8px">' +
+          '<a href="#/templates" class="btn-outline-full" style="text-align:center;text-decoration:none">Open Template &amp; Layer Opacity Controller (#/templates)</a>' +
+          '<button type="button" id="v391-signout" class="btn-outline-full" style="color:#b91c1c;border-color:#fca5a5">Sign Out of Admin Console</button>' +
+        '</div>' +
+      '</div>';
+
+    host.appendChild(wrap);
+
+    const callApi = async (action, payload) => {
+      let token = "";
+      if (typeof window.__faydaEnsureAdminToken === "function") {
+        token = (await window.__faydaEnsureAdminToken(false).catch(() => "")) || "";
+      }
+      if (!token) {
+        try {
+          const adm = JSON.parse(localStorage.getItem("admin_session") || "null");
+          token = adm && adm.token ? adm.token : "";
+        } catch (_) {}
+      }
+      if (window.FaydaBridge && typeof window.FaydaBridge.call === "function") {
+        try {
+          return await window.FaydaBridge.call(action, { ...payload, token });
+        } catch (err) {
+          if (typeof window.__faydaEnsureAdminToken === "function") {
+            const fresh = await window.__faydaEnsureAdminToken(true).catch(() => "");
+            if (fresh) return await window.FaydaBridge.call(action, { ...payload, token: fresh });
+          }
+          throw err;
+        }
+      }
+      return null;
+    };
+
+    const showNotice = (msg, type) => {
+      if (typeof window.toast === "function") window.toast(msg, type);
+    };
+
+    const sBtn = document.getElementById("v391-save-app");
+    if (sBtn) sBtn.onclick = async () => {
+      const rate = Number(document.getElementById("v391-rate").value || 10);
+      const fanRate = Number((document.getElementById("v391-fan-rate") && document.getElementById("v391-fan-rate").value) || 15);
+      const minDeposit = Number(document.getElementById("v391-min").value || 50);
+      const free = Number(document.getElementById("v391-free").value || 30);
+      let latestCfg = {};
+      try { latestCfg = JSON.parse(localStorage.getItem("app_cfg") || "{}") || {}; } catch (_) {}
+      const next = { ...latestCfg, rate, fanRate, fan_rate: fanRate, minDeposit, min_deposit: minDeposit, free };
+      localStorage.setItem("app_cfg", JSON.stringify(next));
+      try {
+        await callApi("adminSave", { key: "rate", value: rate });
+        await callApi("adminSave", { key: "fan_rate", value: fanRate });
+        await callApi("adminSave", { key: "min_deposit", value: minDeposit });
+        await callApi("adminSave", { key: "free", value: free });
+        if (typeof window.faydaBridgeBroadcast === "function") window.faydaBridgeBroadcast("CONFIG_UPDATED", { cfg: next });
+        showNotice("Saved & synced App Settings", "ok");
+      } catch (e) {
+        showNotice("Saved locally (SQL sync failed: " + ((e && e.message) || "re-login") + ")", "err");
+      }
+    };
+
+    const bindKey = (btnId, inpId, action, field, label) => {
+      const b = document.getElementById(btnId);
+      if (!b) return;
+      b.onclick = async () => {
+        const val = (document.getElementById(inpId).value || "").trim();
+        if (!val) return showNotice("Enter a " + label + " first", "err");
+        try {
+          await callApi(action, { [field]: val });
+          document.getElementById(inpId).value = "";
+          showNotice("Saved " + label + " to Supabase vault", "ok");
+        } catch (e) {
+          showNotice("Failed to save " + label + ": " + ((e && e.message) || "check admin session"), "err");
+        }
+      };
+    };
+    bindKey("v443-save-otp-key", "v443-otp-key", "adminSetFaydaOtpKey", "apiKey", "Fayda OTP API Key");
+    bindKey("v443-save-otp-base", "v443-otp-base", "adminSetFaydaOtpBase", "baseUrl", "Fayda OTP Base URL");
+    bindKey("v454-save-tg-token", "v454-tg-token", "adminSetTelegramBotToken", "apiKey", "Telegram Bot Token");
+    const saveProxyBtn = document.getElementById("v454-save-otp-proxy");
+    if (saveProxyBtn) {
+      saveProxyBtn.onclick = async () => {
+        const val = (document.getElementById("v454-otp-proxy")?.value || "").trim();
+        try {
+          await callApi("adminSave", { key: "otp_proxy_url", value: val });
+          let cNow = {};
+          try { cNow = JSON.parse(localStorage.getItem("app_cfg") || "{}") || {}; } catch (_) {}
+          cNow.otpProxyUrl = val;
+          localStorage.setItem("app_cfg", JSON.stringify(cNow));
+          showNotice(val ? "Saved Binary PDF Proxy URL ✓" : "Cleared custom proxy URL (auto mode) ✓", "ok");
+        } catch (e) {
+          showNotice("Could not save proxy URL: " + ((e && e.message) || e), "err");
+        }
+      };
+    }
+    const testProxyBtn = document.getElementById("v454-test-pdf-proxy");
+    if (testProxyBtn) {
+      testProxyBtn.onclick = async () => {
+        const outEl = document.getElementById("v443-otp-bal-out");
+        const customUrl = (document.getElementById("v454-otp-proxy")?.value || "").trim();
+        const edgeUrl = "https://uspcpkohblqmijsdhokg.supabase.co/functions/v1/fayda-otp";
+        const target = customUrl || edgeUrl;
+        testProxyBtn.disabled = true;
+        if (outEl) { outEl.style.display = "block"; outEl.textContent = "Testing Binary PDF Proxy: " + target + " …"; }
+        try {
+          const r = await fetch(target, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "health" }) });
+          const j = await r.json().catch(() => null);
+          if (outEl) outEl.textContent = JSON.stringify({ url: target, status: r.status, response: j }, null, 2);
+          if (r.ok && j && j.configured) showNotice("Binary PDF Proxy is LIVE & reading key (" + (j.keySource || "ok") + ") ✓", "ok");
+          else showNotice("Proxy responded HTTP " + r.status + " — check deployment or API key.", "err");
+        } catch (e) {
+          if (outEl) outEl.textContent = "Proxy unreachable (" + target + "): " + ((e && e.message) || e) + "\nDeploy supabase-functions/fayda-otp/index.ts in Supabase Edge Functions (named fayda-otp, Verify JWT = OFF).";
+          showNotice("Binary PDF Proxy not deployed yet at " + target, "err");
+        } finally {
+          testProxyBtn.disabled = false;
+        }
+      };
+    }
+    const balOtpBtn = document.getElementById("v443-check-otp-bal");
+    const balOtpOut = document.getElementById("v443-otp-bal-out");
+    if (balOtpBtn && balOtpOut) {
+      balOtpBtn.onclick = async () => {
+        balOtpBtn.disabled = true;
+        balOtpOut.style.display = "block";
+        balOtpOut.textContent = "Checking remaining points on otp.affiliate.pro.et…";
+        try {
+          const r = await callApi("adminOtpBalance", {});
+          balOtpOut.textContent = JSON.stringify({
+            username: r.username,
+            email: r.email,
+            points: r.points,
+            status: r.status,
+            base: r.base
+          }, null, 2);
+          showNotice("Remaining API Points: " + r.points + " (" + r.status + ")", "ok");
+        } catch (e) {
+          balOtpOut.textContent = "Error: " + ((e && e.message) || e);
+          showNotice("Balance check failed: " + ((e && e.message) || e), "err");
+        } finally {
+          balOtpBtn.disabled = false;
+        }
+      };
+    }
+    bindKey("v391-save-veritas", "v391-veritas", "adminSetVeritasKey", "apiKey", "Veritas Key");
+    bindKey("v391-save-verifyet", "v391-verifyet", "adminSetVerifyEtKey", "apiKey", "Verify.et Key");
+    bindKey("v391-save-checket", "v391-checket", "adminSetCheckEtKey", "apiKey", "Check.et Key");
+    bindKey("v391-save-custom-verify", "v391-custom-verify-url", "adminSetCustomVerifyUrl", "url", "Custom Verifier URL");
+    bindKey("v391-save-birr", "v391-birr", "adminSetBirrVerifyKey", "apiKey", "BirrVerify Key");
+
+    const testBtn = document.getElementById("v391-test-btn");
+    const testOut = document.getElementById("v391-test-out");
+    if (testBtn && testOut) {
+      testBtn.onclick = async () => {
+        const refVal = (document.getElementById("v391-test-ref")?.value || "").trim();
+        testBtn.disabled = true;
+        testOut.style.display = "block";
+        testOut.textContent = "Testing saved Telebirr APIs on Supabase…";
+        try {
+          const r = await callApi("adminTestTelebirr", { reference: refVal });
+          testOut.textContent = JSON.stringify(r, null, 2);
+          if (r && r.result && r.result.verified) {
+            showNotice("Verified via " + r.result.source + ": " + r.result.amount + " ETB ✓", "ok");
+          } else {
+            showNotice("Test completed — inspect details below", "err");
+          }
+        } catch (e) {
+          testOut.textContent = "Error: " + ((e && e.message) || e);
+          showNotice("Test failed: " + ((e && e.message) || e), "err");
+        } finally {
+          testBtn.disabled = false;
+        }
+      };
+    }
+
+    const pwBtn = document.getElementById("v391-pw-btn");
+    if (pwBtn) pwBtn.onclick = async () => {
+      const cur = document.getElementById("v391-pw-cur").value || "";
+      const nw = document.getElementById("v391-pw-new").value || "";
+      const cfm = document.getElementById("v391-pw-cfm").value || "";
+      if (nw.length < 6 || nw !== cfm) {
+        showNotice("Passwords must match (min 6 chars)", "err");
+        return;
+      }
+      try {
+        await callApi("adminChangePassword", { currentPassword: cur, newPassword: nw });
+        try {
+          const ac = JSON.parse(localStorage.getItem("admin_cfg") || "{}") || {};
+          ac.pass = nw;
+          localStorage.setItem("admin_cfg", JSON.stringify(ac));
+        } catch (_) {}
+        document.getElementById("v391-pw-cur").value = "";
+        document.getElementById("v391-pw-new").value = "";
+        document.getElementById("v391-pw-cfm").value = "";
+        showNotice("Admin password updated in Supabase", "ok");
+      } catch (e) {
+        showNotice("Password update failed: " + ((e && e.message) || "check current password"), "err");
+      }
+    };
+
+    const soBtn = document.getElementById("v391-signout");
+    if (soBtn) soBtn.onclick = () => {
+      localStorage.removeItem("admin_session");
+      location.hash = "#/login";
+      location.reload();
+    };
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", mountV391Settings);
+  } else {
+    mountV391Settings();
+  }
+  window.addEventListener("hashchange", mountV391Settings);
+})();

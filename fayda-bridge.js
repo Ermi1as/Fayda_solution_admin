@@ -5,9 +5,51 @@
   const KEY = "sb_publishable_0hLzaZ8jfjcEuuWQO_lNPg_7tfKa9JY";
   const NET_ERR = "Cannot reach the server. Check your internet connection.";
   const SETUP_ERR = "Server is not set up yet. Run schema.sql in the Supabase SQL Editor.";
-  const POLL_MS = 3000;
+  const POLL_MS = 25000;
 
   const get = k => { try { return JSON.parse(localStorage.getItem(k) || "null"); } catch { return null; } };
+
+  function parseFaydaTs(val) {
+    if (val === null || val === undefined || val === "") return NaN;
+    if (val instanceof Date) return isNaN(val.getTime()) ? NaN : val.getTime();
+    if (typeof val === "object") {
+      const pick = val.t ?? val.ts ?? val.date ?? val.created_at ?? val.createdAt ?? val.timestamp ?? val.approvedAt ?? val.updated_at;
+      return pick !== undefined && pick !== val ? parseFaydaTs(pick) : NaN;
+    }
+    if (typeof val === "number") {
+      if (!Number.isFinite(val) || val <= 0) return NaN;
+      return val < 1e11 ? Math.round(val * 1000) : Math.round(val);
+    }
+    const s = String(val).trim();
+    if (!s) return NaN;
+    if (/^\d{9,16}(?:\.\d+)?$/.test(s)) {
+      const n = Number(s);
+      if (!Number.isFinite(n) || n <= 0) return NaN;
+      return n < 1e11 ? Math.round(n * 1000) : Math.round(n);
+    }
+    const direct = Date.parse(s);
+    if (Number.isFinite(direct)) return direct;
+    // Normalize Postgres "YYYY-MM-DD HH:MM:SS(.sss)(+00|+00:00|Z)" -> ISO 8601
+    const iso = s.replace(/^(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?)/, "$1T$2")
+                 .replace(/([+-]\d{2})$/, "$1:00")
+                 .replace(/([+-]\d{2})(\d{2})$/, "$1:$2");
+    const parsed = Date.parse(iso);
+    return Number.isFinite(parsed) ? parsed : NaN;
+  }
+  function fmtFaydaDateParts(val) {
+    const ms = parseFaydaTs(val);
+    if (!Number.isFinite(ms)) return null;
+    const d = new Date(ms);
+    if (isNaN(d.getTime())) return null;
+    return {
+      ms,
+      date: d.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }),
+      time: d.toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit" }),
+      shortDate: d.toLocaleDateString()
+    };
+  }
+  window.parseFaydaTs = parseFaydaTs;
+  window.fmtFaydaDateParts = fmtFaydaDateParts;
   const set = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} };
   let onSync = null, started = false, lastSt = null, busy = false;
 
@@ -28,8 +70,78 @@
     return { r, j };
   }
 
+  const OTP_ACTIONS = new Set(["sendOtp", "verifyOtp", "getPdf", "lookupFinByPhone"]);
+  const DEFAULT_OTP_API = BASE + "/functions/v1/fayda-otp";
+  const OTP_SETUP_ERR = "Fayda OTP API is not configured yet. Run admin-repo/supabase_schema.sql in Supabase SQL Editor and save your otp.affiliate.pro.et x-api-key in Admin Portal -> Settings.";
+
+  async function _fetchTimeout(url, opts, ms) {
+    const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+    const t = ctrl ? setTimeout(() => ctrl.abort(), ms || 125000) : null;
+    try {
+      return await fetch(url, ctrl ? { ...opts, signal: ctrl.signal } : opts);
+    } finally {
+      if (t) clearTimeout(t);
+    }
+  }
+
+  async function callOtpProxy(action, data = {}) {
+    // Lost FAN/FIN phone recovery routes via Supabase SQL RPC
+    if (action === "lookupFinByPhone") {
+      const { r: sr, j: sj } = await post("fayda_api", { p: { action, ...data } });
+      if (sr.ok && sj && !sj.error) return sj;
+      throw fail(String((sj && (sj.error || sj.message)) || "Recovery request failed"), Number(sj && sj.code) || sr.status || 400);
+    }
+
+    const reqMs = action === "verifyOtp" ? 125000 : 65000;
+    const payload = { action, mode: "pdf", ...data };
+    let customUrl = "";
+    try { customUrl = (window.FAYDA_OTP_API || localStorage.getItem("fayda_otp_api") || "").trim(); } catch (_) {}
+
+    const targetUrl = customUrl || DEFAULT_OTP_API;
+    const headers = { "Content-Type": "application/json", apikey: KEY };
+    if (/^eyJ/.test(KEY)) headers.Authorization = "Bearer " + KEY;
+
+    let r;
+    try {
+      r = await _fetchTimeout(targetUrl, {
+        method: "POST",
+        mode: "cors",
+        headers,
+        body: JSON.stringify(payload)
+      }, reqMs);
+    } catch (_) {
+      if (typeof navigator !== "undefined" && navigator.onLine === false) {
+        throw fail(NET_ERR, 0);
+      }
+      throw fail("Official API PDF proxy is not reachable. Deploy supabase-functions/fayda-otp/index.ts in Supabase Edge Functions (named fayda-otp, Verify JWT OFF).", 503);
+    }
+
+    const j = await r.json().catch(() => null);
+    if (r.status === 404) {
+      throw fail("Supabase Edge Function 'fayda-otp' is not deployed yet. Deploy supabase-functions/fayda-otp/index.ts in Supabase Dashboard -> Edge Functions (Verify JWT OFF).", 404);
+    }
+    if (!r.ok || !j) {
+      throw fail((j && (j.error || j.message)) || `OTP server error (${r.status})`, r.status || 500);
+    }
+    if (j.error) throw fail(j.error, Number(j.code) || 400);
+    return j;
+  }
+
+  const TG_ACTIONS = new Set(["telegramBackup", "transferTelegram"]);
+
+  async function callTelegramProxy() {
+    // GitHub Pages is static-only; fall back cleanly to native Mobile Share / file download
+    return { ok: false, fallbackShare: true, reason: "Using direct share / file download." };
+  }
+
   /* Every app action: { action, ...data } -> the result object, or an Error with .status */
   async function call(action, data = {}) {
+    if (OTP_ACTIONS.has(action)) {
+      return await callOtpProxy(action, data);
+    }
+    if (TG_ACTIONS.has(action)) {
+      return await callTelegramProxy(action, data);
+    }
     const { r, j } = await post("fayda_api", { p: { action, ...data } });
     if (r.status === 404 || (j && j.code === "PGRST202")) throw fail(SETUP_ERR, 404);
     if (!r.ok || j === null) throw fail((j && (j.message || j.error)) || `Server error (${r.status})`, r.status);
@@ -82,15 +194,29 @@
     } else if (!Array.isArray(get("custom_pay")) || get("custom_pay").length === 0) {
       set("custom_pay", fallbackAccounts);
     }
-    if (c.rate !== undefined || c.min_deposit !== undefined) {
+    if (c.rate !== undefined || c.fan_rate !== undefined || c.otp_proxy_url !== undefined || c.min_deposit !== undefined || c.star_opacity !== undefined || c.fayda_opacity !== undefined || c.flag_opacity !== undefined || c.free !== undefined) {
       const cfg = get("app_cfg") || {};
       if (c.rate !== undefined) cfg.rate = Number(c.rate) || 10;
-      if (c.min_deposit !== undefined) cfg.minDeposit = Number(c.min_deposit) || 10;
-      if (c.star_opacity !== undefined && Number.isFinite(Number(c.star_opacity))) {
-        cfg.starOpacity = Math.max(0, Math.min(1, Number(c.star_opacity)));
-        window.FAYDA_STAR_OPACITY = cfg.starOpacity;
+      if (c.fan_rate !== undefined) { cfg.fanRate = Number(c.fan_rate) || 15; cfg.fan_rate = cfg.fanRate; }
+      if (typeof c.otp_proxy_url === "string") { cfg.otpProxyUrl = c.otp_proxy_url.trim(); try { if (cfg.otpProxyUrl) localStorage.setItem("fayda_otp_api", cfg.otpProxyUrl); else localStorage.removeItem("fayda_otp_api"); } catch (_) {} }
+      if (c.min_deposit !== undefined) cfg.minDeposit = Number(c.min_deposit) || 0;
+      if (c.free !== undefined && Number.isFinite(Number(c.free))) cfg.free = Number(c.free);
+      if (c.emailjs_config && typeof c.emailjs_config === "object") set("emailjs_cfg", c.emailjs_config);
+      cfg.faydaOpacity = 1;
+      cfg.flagOpacity = 1;
+      if (Date.now() >= (window._faydaLayerDirtyUntil || 0) && c.star_opacity !== undefined && Number.isFinite(Number(c.star_opacity))) {
+        const starVal = Math.max(0, Math.min(1, Number(c.star_opacity)));
+        const prevStar = cfg.starOpacity;
+        cfg.starOpacity = starVal;
+        window.FAYDA_STAR_OPACITY = starVal;
+        window.FAYDA_STAR_WATERMARK_OPACITY = starVal;
+        try { localStorage.setItem("fayda_star_opacity", String(starVal)); } catch (_) {}
+        if (prevStar !== starVal) {
+          try { window.dispatchEvent(new CustomEvent("fayda:star-opacity", { detail: starVal })); } catch (_) {}
+        }
       }
       set("app_cfg", cfg);
+      try { window.dispatchEvent(new CustomEvent("fayda:config-synced", { detail: cfg })); } catch (_) {}
     }
   }
   function applyBal(b) {
@@ -128,8 +254,14 @@
       const me = await asUser("me");
       applyConfig(me);
       applyBal(me.bal);
-      set("purch", me.purchases);
-      announce(me.purchases);
+      const normPurch = Array.isArray(me.purchases)
+        ? me.purchases.map(p => {
+            const pTs = parseFaydaTs(p);
+            return Number.isFinite(pTs) ? { ...p, t: pTs, ts: pTs } : p;
+          })
+        : [];
+      set("purch", normPurch);
+      announce(normPurch);
       if (onSync) onSync(me);
       return me;
     } catch (e) {
@@ -185,13 +317,60 @@
     } catch (_) {}
   }
 
-  /* Verifies the receipt/reference, ensures receiving payment accounts (0902682361 / 0920889688) are configured, and credits balance. */
+  /* Parses bare Telebirr reference, receipt URL, English SMS, or Amharic SMS cleanly */
+  function parseTelebirrInput(raw) {
+    const s = String(raw || "").trim();
+    const isFullSms = s.length > 32 || /\s/.test(s);
+    let ref = "";
+
+    const urlQueryM = s.match(/transactionno=([A-Za-z0-9_-]{6,32})/i);
+    const urlPathM  = s.match(/transactioninfo\.ethiotelecom\.et\/receipt\/([A-Za-z0-9_-]{6,32})/i);
+    const amhRefM   = s.match(/የሂሳብ\s*እንቅስቃሴ\s*ቁጥርዎ[^A-Za-z0-9]*([A-Za-z0-9]{6,32})/);
+    const engRefM   = s.match(/transaction\s+(?:number|no\.?|id)\s*(?:is|:)?\s*([A-Za-z0-9]{6,32})/i);
+    const genRefM   = s.match(/ref(?:erence)?\s*(?:no\.?|number|id)?\s*(?:is|:)?\s*([A-Za-z0-9_-]{6,32})/i);
+
+    if (urlQueryM) ref = urlQueryM[1];
+    else if (urlPathM) ref = urlPathM[1];
+    else if (amhRefM) ref = amhRefM[1];
+    else if (engRefM) ref = engRefM[1];
+    else if (genRefM) ref = genRefM[1];
+    else if (isFullSms) {
+      const codeM = s.match(/\b([A-Z]{2,4}[A-Z0-9]*\d[A-Z0-9]{4,18})\b/);
+      ref = codeM ? codeM[1] : "";
+    } else {
+      ref = s;
+    }
+    ref = String(ref || "").trim().toUpperCase();
+
+    let recipientMatched = true;
+    let nameMatched = true;
+    if (isFullSms && !urlPathM && !urlQueryM) {
+      const has0902 = /(?:0?902682361|251902682361|902\*+61|9\*+2361|0902\*+61)/i.test(s);
+      const has0920 = /(?:0?920889688|251920889688|920\*+88|9\*+9688|0920\*+88)/i.test(s);
+      const explicitPhones = s.match(/(?:\+?251|0)[79]\d{8}/g) || [];
+      if (explicitPhones.length > 0 && !has0902 && !has0920) {
+        const toOther = s.match(/\bto\b[^.\n]{0,40}((?:\+?251|0)[79]\d{8})/i);
+        if (toOther) {
+          const d9 = toOther[1].replace(/\D/g, "").slice(-9);
+          if (d9 !== "902682361" && d9 !== "920889688") recipientMatched = false;
+        }
+      }
+      const toNameM = s.match(/\bto\s+([A-Za-z]{3,}(?:\s+[A-Za-z]{2,})?)/i);
+      if (toNameM && !/ermias/i.test(s) && !has0902 && !has0920) {
+        nameMatched = false;
+      }
+    }
+
+    return { reference: ref, isFullSms, recipientMatched, nameMatched };
+  }
+  window.faydaParseTelebirrInput = parseTelebirrInput;
+
+  /* Verifies the Telebirr receipt automatically on the server (auto-detects exact amount & recipient 0902682361 / 0920889688) and credits balance immediately. Never sends unpaid/unverified requests to Admin. */
   async function pay({ method, reference }) {
     const ui = panel();
-    ui.line("Verifying your deposit", true);
-    ui.line("Paid to: Ermias (0920889688 or 0902682361)");
-    const count = ui.line("Confirming receipt…");
-    const timer = null;
+    ui.line("Automatic Telebirr Verification", true);
+    ui.line("Receiving accounts: 0902682361 or 0920889688 (Ermias)");
+    const count = ui.line("Checking live Telebirr receipt & detecting amount…");
 
     if (!Array.isArray(get("custom_pay")) || get("custom_pay").length === 0) {
       set("custom_pay", DEFAULT_ACCOUNTS);
@@ -199,71 +378,116 @@
     const chosenMethod = method || DEFAULT_ACCOUNTS[0][0];
     const cleanRef = String(reference || "").trim();
 
-    const ALLOWED_NUMBERS = ["0920889688", "0902682361"];
-    const ALLOWED_NAME_RX = /\bermias\b/i;
+    const ALLOWED_NUMBERS = ["0902682361", "0920889688"];
 
-    const run = (async () => {
+    const { r, e } = await (async () => {
       if (!cleanRef) {
-        throw fail("Please paste the full Telebirr SMS or receipt reference number.", 400);
+        throw fail("Please paste the Telebirr transaction number, receipt link, or full SMS.", 400);
       }
-      // Parse full Telebirr SMS (including masked 2519****9688 / receipt URL) or bare receipt code
-      const parsedSms = typeof window.faydaParseTelebirrInput === "function"
-        ? window.faydaParseTelebirrInput(cleanRef)
-        : { reference: refForServer, isFullSms: cleanRef.length > 20 || /\s/.test(cleanRef), recipientMatched: true, nameMatched: true };
-      const refForServer = parsedSms.reference || cleanRef;
-
-      if (parsedSms.isFullSms) {
-        if (!parsedSms.recipientMatched) {
-          throw fail("Recipient mismatch: deposit must be sent to 0920889688 or 0902682361.", 400);
-        }
-        if (!parsedSms.nameMatched) {
-          throw fail("Recipient name mismatch: payment must be made to Ermias.", 400);
-        }
+      const parsedSms = parseTelebirrInput(cleanRef);
+      if (!parsedSms.reference || !/^[A-Z0-9_-]{6,32}$/.test(parsedSms.reference)) {
+        throw fail("Could not find a valid Telebirr transaction reference number.", 400);
+      }
+      if (parsedSms.isFullSms && !parsedSms.recipientMatched) {
+        throw fail("Recipient mismatch: payment must be sent to 0902682361 or 0920889688 (Ermias).", 400);
+      }
+      if (parsedSms.isFullSms && !parsedSms.nameMatched) {
+        throw fail("Recipient name mismatch: payment must be sent to Ermias (0902682361 or 0920889688).", 400);
       }
 
-      // Submit directly to Supabase (public.fayda_api) with expected recipient verification
-      const res = await asUser("submit", {
+      return await asUser("submit", {
         method: chosenMethod,
-        reference: cleanRef,
+        reference: parsedSms.reference,
+        raw_input: cleanRef.slice(0, 800),
         pay_accounts: DEFAULT_ACCOUNTS,
         expected_recipients: ALLOWED_NUMBERS,
         expected_name: "Ermias"
       });
-      return res;
     })().then(r => ({ r }), e => ({ e }));
 
-    await new Promise(res => setTimeout(res, 1500));
-    const { r, e } = await run;
-    clearInterval(timer);
     const p = r && r.purchase;
     count.style.fontWeight = "700";
-    if (e) { count.textContent = "❌ " + e.message; count.style.color = "#b91c1c"; }
-    else if (p && p.st === "approved" && Number.isFinite(Number(p.etb)) && Number(p.etb) > 0) {
+    if (e) {
+      count.textContent = "❌ " + e.message;
+      count.style.color = "#b91c1c";
+    } else if ((r && r.verified) || (p && p.st === "approved" && Number.isFinite(Number(p.etb)) && Number(p.etb) > 0)) {
       const rate = Number((get("app_cfg") && get("app_cfg").rate) || 10);
-      const etbVal = Number(p.etb);
+      const etbVal = Number((r && r.amount) || (p && p.etb) || 0);
+      const acctMatched = (r && r.account) || (p && p.account) || "Telebirr";
       const convCount = (etbVal / rate).toFixed(1).replace(/\.0$/, "");
-      count.textContent = `✅ Verified & Approved! +${etbVal.toFixed(2)} ETB added (${convCount} conversions at ${rate} ETB each).`;
+      count.textContent = `✅ Verified Automatically! +${etbVal.toFixed(2)} ETB added (${convCount} conversions · Paid to ${acctMatched}).`;
       count.style.color = "#15803d";
+    } else {
+      count.textContent = "❌ Payment was not verified. No balance was added.";
+      count.style.color = "#b91c1c";
     }
-    else if (p && p.st === "approved") {
-      count.textContent = "⏳ Receipt received, awaiting verified ETB amount confirmation.";
-      count.style.color = "#b45309";
-    }
-    else if (p && p.st === "rejected") { count.textContent = "❌ " + p.reason; count.style.color = "#b91c1c"; }
-    else {
-      count.textContent = "⏳ Reference submitted (" + (p && p.ref ? p.ref : cleanRef) + "). Waiting for receipt confirmation to credit your balance.";
-      count.style.color = "#b45309";
-    }
+
     const ok = document.createElement("button");
     ok.textContent = "Close";
     ok.type = "button";
-    ok.style.cssText = "margin-top:14px;width:100%;padding:10px;border:0;border-radius:9px;background:#111;color:#fff";
+    ok.style.cssText = "margin-top:14px;width:100%;padding:10px;border:0;border-radius:9px;background:#111;color:#fff;cursor:pointer;font-weight:700";
     ok.onclick = () => ui.bg.remove();
     ui.box.appendChild(ok);
     await pull();
     return p || null;
   }
+  async function pullAdmin() {
+    const adm = get("admin_session");
+    if (!adm || !adm.token || busy) return null;
+    busy = true;
+    try {
+      const data = await call("adminOverview", { token: adm.token });
+      applyConfig(data);
+      if (Array.isArray(data.users)) {
+        const db = {};
+        data.users.forEach(u => { if (u && u.email) db[u.email.toLowerCase()] = u; });
+        set("users_db", db);
+      }
+      if (Array.isArray(data.purchases)) {
+        set("purch", data.purchases.map(p => {
+          const pTs = parseFaydaTs(p);
+          return Number.isFinite(pTs) ? { ...p, t: pTs, ts: pTs } : p;
+        }));
+      }
+      if (Array.isArray(data.conversions || data.uses)) {
+        const rows = data.conversions || data.uses;
+        const localH = Array.isArray(get("hist")) ? get("hist") : [];
+        const merged = rows.map(c => {
+          let tsVal = parseFaydaTs(c);
+          const match = localH.find(l => l && l.fcn === c.fcn && l.file === c.file && (!Number.isFinite(tsVal) || !Number.isFinite(parseFaydaTs(l)) || Math.abs(parseFaydaTs(l) - tsVal) < 60000))
+                     || localH.find(l => l && l.fcn === c.fcn && l.file === c.file);
+          if (!Number.isFinite(tsVal) && match) tsVal = parseFaydaTs(match);
+          const base = { ...c };
+          if (Number.isFinite(tsVal)) { base.t = tsVal; base.ts = tsVal; }
+          if (match) {
+            if (match.img && !base.img) base.img = match.img;
+            if (match.snap && !base.snap) base.snap = match.snap;
+          }
+          return base;
+        });
+        set("hist", merged);
+      }
+      if (onSync) onSync(data);
+      return data;
+    } catch (_) {
+      return null;
+    } finally {
+      busy = false;
+    }
+  }
+
   function start(role, cb) {
+    if (role === "admin") {
+      onSync = cb;
+      if (started) { pullAdmin(); return; }
+      started = true;
+      pullAdmin();
+      setInterval(() => { if (!document.hidden) pullAdmin(); }, 20000);
+      document.addEventListener("visibilitychange", () => { if (!document.hidden) pullAdmin(); });
+      window.addEventListener("focus", () => pullAdmin());
+      window.addEventListener("online", () => pullAdmin());
+      return;
+    }
     if (role !== "customer") return;
     onSync = cb;
     if (started) return;
@@ -279,7 +503,7 @@
     window.addEventListener("online", () => pull());
   }
 
-  window.FaydaBridge = { call, rpc, pull, use, pay, start, publish() {} };
+  window.FaydaBridge = { call, rpc, pull, pullAdmin, use, pay, start, publish() {} };
 })();
 
 // Optional v315 Python rembg pre-cut PNG helper reference: python/cutout_portrait.py
