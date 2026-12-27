@@ -1,5 +1,5 @@
 {
-  "version": "459",
+  "version": "460",
   "status": "staged_for_template_mapping",
   "createdAt": "2026-12-17T02:35:00+03:00",
   "targetGrid": {
@@ -983,5 +983,11 @@
     "templatePlaceholderGuard": true,
     "strict16DigitFanEnforcement": true,
     "strictSingleSexAndNationalityValues": true
+  },
+  "v460TelegramUsernameDelivery": {
+    "edgeFunctionHandlesTelegram": "supabase-functions/fayda-otp/index.ts",
+    "userEntersTelegramUsernameOnly": true,
+    "autoUsernameToChatIdResolution": "fayda_secrets.tg_username_map + Telegram getUpdates + getChat + webhook",
+    "oneTapStartLinkIfFirstTime": true
   }
 }
