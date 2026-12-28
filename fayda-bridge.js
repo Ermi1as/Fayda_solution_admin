@@ -127,14 +127,30 @@
     return j;
   }
 
-  const TG_ACTIONS = new Set(["telegramBackup", "transferTelegram", "telegramBotInfo", "telegramSetupWebhook"]);
+  const TG_ACTIONS = new Set(["telegramBackup", "transferTelegram", "telegramBotInfo", "telegramSetupWebhook", "tgMiniAppAuth", "tgSendOtp", "tgVerifyOtp"]);
+  const TG_AUTH_ACTIONS = new Set(["tgMiniAppAuth", "tgSendOtp", "tgVerifyOtp"]);
 
   async function callTelegramProxy(action, data = {}) {
     let customUrl = "";
     try { customUrl = (window.FAYDA_OTP_API || localStorage.getItem("fayda_otp_api") || "").trim(); } catch (_) {}
     const targetUrl = customUrl || DEFAULT_OTP_API;
-    const headers = { "Content-Type": "application/json", apikey: KEY };
+    const headers = { apikey: KEY };
     if (/^eyJ/.test(KEY)) headers.Authorization = "Bearer " + KEY;
+
+    let fetchBody;
+    if (data && data.blob instanceof Blob) {
+      const fd = new FormData();
+      fd.append("action", action);
+      for (const [k, v] of Object.entries(data)) {
+        if (k === "blob" || v === undefined || v === null) continue;
+        fd.append(k, typeof v === "object" ? JSON.stringify(v) : String(v));
+      }
+      fd.append("document", data.blob, data.filename || "fayda_file.pdf");
+      fetchBody = fd;
+    } else {
+      headers["Content-Type"] = "application/json";
+      fetchBody = JSON.stringify({ action, ...data });
+    }
 
     let r;
     try {
@@ -142,14 +158,20 @@
         method: "POST",
         mode: "cors",
         headers,
-        body: JSON.stringify({ action, ...data })
-      }, 40000);
+        body: fetchBody
+      }, 90000);
     } catch (_) {
       return { ok: false, fallbackShare: true, error: "Could not reach Telegram proxy." };
     }
     const j = await r.json().catch(() => null);
-    if (!j) return { ok: false, fallbackShare: true, error: `Telegram proxy error (${r.status})` };
-    if (j.unconfigured) return { ok: false, fallbackShare: true, unconfigured: true, error: j.error };
+    if (!j) {
+      if (TG_AUTH_ACTIONS.has(action)) throw fail(`Telegram auth error (${r.status})`, r.status || 502);
+      return { ok: false, fallbackShare: true, error: `Telegram proxy error (${r.status})` };
+    }
+    if (j.unconfigured) {
+      if (TG_AUTH_ACTIONS.has(action)) throw fail(j.error || "Telegram bot is not configured yet.", 503);
+      return { ok: false, fallbackShare: true, unconfigured: true, error: j.error };
+    }
     if (j.needsStart) return j;
     if (!r.ok || j.error) throw fail(j.error || `Telegram error (${r.status})`, Number(j.code) || r.status || 400);
     return j;
@@ -275,6 +297,23 @@
       const me = await asUser("me");
       applyConfig(me);
       applyBal(me.bal);
+      const curU = get("user");
+      if (curU && (me.telegramUsername !== undefined || me.telegramPhone !== undefined || me.authProvider !== undefined)) {
+        curU.telegramUsername = me.telegramUsername || curU.telegramUsername || "";
+        curU.telegramPhone = me.telegramPhone || curU.telegramPhone || "";
+        curU.telegramChatId = me.telegramChatId || curU.telegramChatId || "";
+        curU.authProvider = me.authProvider || curU.authProvider || "email";
+        set("user", curU);
+        const preferredHandle = curU.telegramUsername || curU.telegramPhone || "";
+        if (preferredHandle || curU.telegramChatId) {
+          const curS = get("settings") || {};
+          if (curU.telegramUsername) curS.tgUsername = curU.telegramUsername;
+          if (curU.telegramPhone) curS.tgPhone = curU.telegramPhone;
+          if (!curS.tgUsername && curU.telegramPhone) curS.tgUsername = curU.telegramPhone;
+          curS.tgChatId = curU.telegramChatId || curS.tgChatId || preferredHandle;
+          set("settings", curS);
+        }
+      }
       const normPurch = Array.isArray(me.purchases)
         ? me.purchases.map(p => {
             const pTs = parseFaydaTs(p);
@@ -282,6 +321,9 @@
           })
         : [];
       set("purch", normPurch);
+      if (Array.isArray(me.history)) {
+        set("history_cloud_meta", me.history);
+      }
       announce(normPurch);
       if (onSync) onSync(me);
       return me;
@@ -303,6 +345,47 @@
       applyBal(r.bal);
       if (onSync) onSync(r);
     } catch (_) {}
+  }
+
+  async function saveHistory(entry = {}) {
+    if (!token()) return null;
+    try {
+      const r = await asUser("saveHistory", entry);
+      if (r && r.ok && r.item) {
+        const cur = get("history_cloud_meta");
+        if (Array.isArray(cur)) {
+          const next = [r.item, ...cur.filter(x => x && x.id !== r.item.id && (!r.item.clientId || x.clientId !== r.item.clientId))];
+          set("history_cloud_meta", next.slice(0, 150));
+        }
+      }
+      return r;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  async function listHistory(includeImages = false) {
+    if (!token()) return [];
+    try {
+      const r = await asUser("listHistory", { includeImages: Boolean(includeImages) });
+      if (r && Array.isArray(r.items)) {
+        if (!includeImages) set("history_cloud_meta", r.items);
+        return r.items;
+      }
+    } catch (_) {}
+    return [];
+  }
+
+  async function getHistoryImages(ids = []) {
+    if (!token() || !Array.isArray(ids) || !ids.length) return {};
+    try {
+      const cleanIds = ids.map(x => Number(x)).filter(x => Number.isFinite(x) && x > 0).slice(0, 20);
+      if (!cleanIds.length) return {};
+      const r = await asUser("getHistoryImages", { ids: cleanIds });
+      return (r && r.images && typeof r.images === "object") ? r.images : {};
+    } catch (_) {
+      return {};
+    }
   }
 
   function panel() {
@@ -524,7 +607,7 @@
     window.addEventListener("online", () => pull());
   }
 
-  window.FaydaBridge = { call, rpc, pull, pullAdmin, use, pay, start, publish() {} };
+  window.FaydaBridge = { call, rpc, pull, pullAdmin, use, saveHistory, listHistory, getHistoryImages, pay, start, publish() {} };
 })();
 
 // Optional v315 Python rembg pre-cut PNG helper reference: python/cutout_portrait.py

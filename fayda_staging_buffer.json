@@ -1,5 +1,5 @@
 {
-  "version": "463",
+  "version": "485",
   "status": "staged_for_template_mapping",
   "createdAt": "2026-12-17T02:35:00+03:00",
   "targetGrid": {
@@ -1012,6 +1012,228 @@
       "Merged A4 JPG",
       "Merged A4 PDF",
       "Official Binary PDF"
+    ]
+  },
+  "v464HdTelegramBinaryUploads": {
+    "fixedJsPdfDataUriRegexBugCausingJsonFallback": true,
+    "binaryMultipartFormDataUpload": true,
+    "hdNormalCardJpg4968x1500At099": true,
+    "hdNormalCardPdfCr80Uncompressed": true,
+    "hdA4600DpiJpgAndPdf4960x7016": true,
+    "historySnapshotHdReRenderBeforeSend": true
+  },
+  "v465StreamlinedTelegramMenuAndDirectSend": {
+    "removedDuplicateTelegramBotMenuItem": true,
+    "changedTransferMenuToDirectShareToTelegram": true,
+    "botStartSetupKeptOnlyInTelegramBackup": true,
+    "removedFileFormatSelectorFromSendAndBackupModals": true,
+    "sendsWholeHdFileDirectlyOnSend": true
+  },
+  "v466AutoSendOnDownload": {
+    "autoSendsEveryJpgAndPdfDownloadToTelegramIfBotStarted": true,
+    "coversConversionResultDownloadsHistoryDownloadsAndOtpPdfDownloads": true,
+    "silentSkipIfBotNotStartedOrNoUsernameSaved": true,
+    "usesUnpaddedFullResolutionHdBlobForFastEdgeDelivery": true
+  },
+  "v467PrintReadyMirroredAndNormalPdfTelegram": {
+    "removedAccountBackupReportPdf": true,
+    "sendsBothMirroredAndNormalPrintPdfs": true,
+    "pdfExtensionOnlyNoPngOrJpg": true,
+    "addedBuildA4NormalForMultiCardSheets": true,
+    "autoSendOnDownloadPdfOnly": true
+  },
+  "v468PdfJsMultiCdnFallback": {
+    "autoLoadsPdfJsFromJsDelivrCdnjsOrUnpkg": true,
+    "fixesPdfjsLibIsNotDefinedErrorOnSlowOrBlockedMobileNetworks": true
+  },
+  "v469SendToTelegramInlineSetup": {
+    "showsBotStartAndUsernameSetupInSendModalIfNotConfigured": true,
+    "autoHidesSetupCardAfterFirstSuccessfulSend": true
+  },
+  "v470TelegramMiniAppIntegration": {
+    "telegramWebAppSdkIncluded": "https://telegram.org/js/telegram-web-app.js",
+    "autoExpandFullScreen": true,
+    "autoDetectUsernameAndChatId": true,
+    "instantZeroSetupPdfDeliveryToChat": true
+  },
+  "v471ApiPdfAddressExpiryFinFix": {
+    "dropsMicroScaledFaydaLockV1DecoyTextBeforeCellExtraction": true,
+    "preservesHyphenatedZoneSuffixLikeAdamaCityAdministrationBole": true,
+    "normalizesApiExpiryDateFormatDdMmYyyyAndYyyyMmDdToOfficialFormat": true,
+    "tightenedFinAndExpiryMicroOcrCropsZeroQrOverlap": true
+  },
+  "v472BarcodeFitAndPortraitBottomClean": {
+    "barcodeBoxAndBarsFitExactFanNumberLength": true,
+    "cleanedWhiteBottomLineUnderMainAndMiniPortrait": true
+  },
+  "v473DualEmailAndTelegramAuth": {
+    "keepsEmailSignUpAndSignIn": true,
+    "addsTelegramTabWithPhoneOrUsername": true,
+    "sendsOtpToTelegramNotSms": true,
+    "verifiedSelfSharedPhoneViaBotContactButton": true,
+    "miniAppHmacSha256Auth": true,
+    "sqlMigration": "supabase-sql/fayda_v473_update.sql"
+  },
+  "v475CrossDevice7DayHistory": {
+    "sqlTable": "public.fayda_history",
+    "retentionDays": 7,
+    "autoCleanupPgCronHourly": true,
+    "autoCleanupLazyInsideFaydaApi": true,
+    "telegramCopiesKeptInTelegram": true,
+    "tracksConversionsDownloadsAndTelegramSends": true,
+    "includesV474MiniAppHttpsDownloadAndCleanFullName": true,
+    "sqlMigration": "supabase-sql/fayda_v475_update.sql"
+  },
+  "v476TelegramBotMenuAndGroupRedirect": {
+    "persistentBilingualBotMenu": [
+      "Get PDF / ፒዲኤፍ",
+      "Scan FAN / ፋን ስካን",
+      "My Balance / ቀሪ ሂሳብ",
+      "Add Payment / ክፍያ",
+      "Forgot FAN / FIN",
+      "Help / እገዛ"
+    ],
+    "newCustomerBotAndGroupRedirectHints": true,
+    "otpKeptReusableIfDbCallFails": true,
+    "fixedResendButtonContrast": true,
+    "sqlFiles": [
+      "supabase-sql/fayda_v476_update.sql",
+      "supabase-sql/fayda_v476_tg_bot_fix.sql"
+    ]
+  },
+  "v477ClickableOtpAndTabSwap": {
+    "telegramOtpClickToCopyHtmlCode": true,
+    "telegramOtpInlineCopyTextButtonWithFallback": true,
+    "loginTabsOrder": [
+      "telegram",
+      "email"
+    ],
+    "defaultAuthTab": "telegram"
+  },
+  "v478HistoryBatchSendAndAllDownloads": {
+    "maxBatchIds": 5,
+    "asyncCloudImageFetchBeforeBatchAction": true,
+    "fixedSaveHBackwardsPruningBug": true,
+    "progressiveCloudThumbCompressionMax780k": true,
+    "sqlImgThumbCap950k": true,
+    "selfHealMissingCloudThumbnailsFromLocal": true,
+    "fixedSelNext5Binding": true,
+    "historyActions": [
+      "ha4",
+      "hf",
+      "hnj",
+      "hnf",
+      "hj",
+      "hsp",
+      "hp2",
+      "htg"
+    ]
+  },
+  "v479HistorySelectedRowTools": {
+    "previewSelectedA4MirroredAndNormal": "#hpv",
+    "colorProfileSelected": "#h-col",
+    "bwProfileSelected": "#h-bw",
+    "haloBackgroundToggleSelected": "#h-halo",
+    "syncsProfileChangesToCloud": true,
+    "alignedPortraitAndHaloCoords": true
+  },
+  "v480HistoryNoticeText": {
+    "replaced": "7-day cross-device sync · auto-clears from SQL after 7 days (Telegram copies stay in Telegram)",
+    "with": "only stay seven day"
+  },
+  "v481HideHistoryTotalCount": {
+    "removedHistoryTotalElement": true,
+    "guardedHtSelectorInShellJs": true,
+    "historyHeaderText": "only stay seven day"
+  },
+  "v482AppJsResilienceAndTabsFix": {
+    "autoRetryAppJsLoader": true,
+    "errbarRetryButtonWithCacheClear": true,
+    "removedEs2018LookbehindsInAppJs": true,
+    "swIgnoreSearchCacheMatch": true,
+    "tabsFlexWrapHiddenScrollbar": true
+  },
+  "v483EditIdDetailsFeature": {
+    "entryButtons": [
+      "#rs-edit-btn",
+      "#h-edit",
+      "data-edit (per History row with snapshot)"
+    ],
+    "submenuActions": [
+      "Change Name",
+      "Change Birth",
+      "Change Region",
+      "Change Zone",
+      "Change Woreda",
+      "Change Phone",
+      "Back"
+    ],
+    "liveCardAndHistorySnapshotSupport": true,
+    "syncsUpdatedCardAndNameToCloud": true
+  },
+  "v484EditDownloadCharge": {
+    "feeEtbPerEditedId": 15,
+    "chargedOncePerEditCycleOnDownloadPrintOrTelegram": true,
+    "serverSideBalanceCheckViaFaydaApiUse": true,
+    "requiresSqlMigration": false
+  },
+  "v485ExactCoordsAndBarcodeFix": {
+    "flag": [
+      62,
+      19.5,
+      142,
+      74.5
+    ],
+    "nationalIdBadge": {
+      "cx": 782,
+      "cy": 55,
+      "r": 42
+    },
+    "faydaWordmark": [
+      790,
+      386,
+      152,
+      48
+    ],
+    "frontBaselinesY": {
+      "nameAm": 187,
+      "nameEn": 222,
+      "dobLabel": 258,
+      "dob": 293,
+      "sexLabel": 326,
+      "sex": 359,
+      "expLabel": 397,
+      "exp": 430
+    },
+    "fanBox": [
+      450,
+      469,
+      269,
+      107
+    ],
+    "barcodeBars": [
+      462,
+      504,
+      246,
+      64
+    ],
+    "qrBox": [
+      448,
+      29,
+      513,
+      514
+    ],
+    "qrModules": [
+      467,
+      48,
+      477,
+      476
+    ],
+    "finBox": [
+      55,
+      510,
+      289,
+      37
     ]
   }
 }
